@@ -67,7 +67,7 @@ def _preprocess_args():
     first_arg = sys.argv[1]
 
     # Skip if it's already a known command, a flag, or --version/--help
-    known_commands = {'run', 'check', 'find', 'report', 'generate', 'archive', 'cache', 'convert', 'studio', 'hooks'}
+    known_commands = {'run', 'check', 'find', 'report', 'generate', 'archive', 'cache', 'convert', 'studio', 'hooks', 'where'}
     if first_arg in known_commands or first_arg.startswith('-'):
         return
 
@@ -121,6 +121,7 @@ Examples:
   iops generate                     Create config template
   iops studio                       Launch the local web UI
   iops deps                         Show optional dependency status
+  iops where                        Show where your runs are executing
   iops hooks test config.yaml       Fire the configured hooks once
 """
     )
@@ -417,6 +418,26 @@ Examples:
                              help="Exit with status 1 if any listed dependency is missing (for CI)")
     _add_common_args(deps_parser)
 
+    # ---- where command ----
+    where_parser = subparsers.add_parser(
+        'where', help='Show where your IOPS runs are executing',
+        description='List the runs recorded in the per-user run registry: their run '
+                    'folder, the host they run on, progress, and how to reattach. '
+                    'Records live in $IOPS_STATE_DIR/runs (default '
+                    '~/.local/state/iops/runs). Set IOPS_NO_RUN_REGISTRY=1 to stop '
+                    'iops run from recording runs.')
+    where_parser.add_argument('name', nargs='?', default=None,
+                              help="Only show runs whose benchmark name or run folder contains this text")
+    where_parser.add_argument('-a', '--all', action='store_true',
+                              help="Also show ended and lost runs (default: only running or stale ones)")
+    where_parser.add_argument('-q', '--path', action='store_true',
+                              help="Print only the run folder of the most recent match "
+                                   "(e.g. cd \"$(iops where -q)\")")
+    where_parser.add_argument('--json', action='store_true',
+                              help="Print the matching records as JSON")
+    where_parser.add_argument('--prune', action='store_true',
+                              help="Delete ended and lost records older than the retention period")
+
     args = parser.parse_args()
 
     # Show help if no command provided
@@ -644,8 +665,59 @@ def _hooks_test(args, logger) -> Optional[int]:
         return 1
 
 
+def _where(args) -> Optional[int]:
+    """`iops where`: list runs from the per-user run registry."""
+    import json
+    from iops.execution import run_registry as reg
+
+    if args.prune:
+        removed = reg.prune()
+        print(f"Removed {removed} record(s) from {reg.runs_dir()}")
+        return
+
+    reg.prune()
+    entries = reg.list_runs()
+    if args.name:
+        needle = args.name.lower()
+        entries = [e for e in entries
+                   if needle in str(e['benchmark'] or '').lower()
+                   or needle in str(e['run_dir'] or '').lower()]
+
+    if args.path:
+        # Prefer the newest active run, else the newest one at all.
+        pick = next((e for e in entries if e.active), entries[0] if entries else None)
+        if pick is None:
+            return 1
+        print(pick['run_dir'])
+        return
+
+    shown = entries if args.all else [e for e in entries if e.active]
+
+    if args.json:
+        print(json.dumps([reg.entry_to_json(e) for e in shown], indent=2))
+        return
+
+    if shown:
+        print(reg.format_runs(shown))
+        return
+
+    if not entries:
+        print(f"No runs recorded in {reg.runs_dir()}")
+        return
+    last = entries[0]
+    print("No active runs. Most recent:\n")
+    print(reg.format_runs([last]))
+    print("\nUse --all to list every recorded run.")
+
+
 def main():
     args = parse_arguments()
+
+    # `iops where` only reads the run registry; skip the logger so it does not
+    # create an iops.log in whatever folder it is called from.
+    if args.command == 'where':
+        return _where(args)
+
     logger = initialize_logger(args)
 
     # ---- deps command ----

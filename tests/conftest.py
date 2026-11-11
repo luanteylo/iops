@@ -14,6 +14,13 @@ def load_config(config_path):
     return load_generic_config(Path(config_path), logger)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_run_registry(tmp_path_factory, monkeypatch):
+    """Keep runs started by tests out of the real ~/.local/state/iops registry."""
+    monkeypatch.setenv("IOPS_STATE_DIR", str(tmp_path_factory.mktemp("iops_state")))
+    monkeypatch.delenv("IOPS_NO_RUN_REGISTRY", raising=False)
+
+
 @pytest.fixture
 def tmp_workdir(tmp_path):
     """Create a temporary working directory."""

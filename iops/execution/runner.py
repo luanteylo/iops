@@ -5,6 +5,7 @@ from iops.execution.planner import (BasePlanner, STATUS_FILENAME, TRACE_FILENAME
                                     IO_TARGETS_FILENAME_PREFIX)
 from iops.execution.executors import BaseExecutor
 from iops.execution.hooks import HookManager, describe_hook_trigger
+from iops.execution.run_registry import RunRegistry, registry_disabled
 from iops.cache import ExecutionCache
 from iops.config.models import GenericBenchmarkConfig
 from iops.results.writer import save_test_execution
@@ -258,6 +259,9 @@ class IOPSRunner(HasLogger):
                     logger=self.logger,
                 )
                 self.logger.info(f"Hooks: {len(cfg.hooks)} configured")
+
+        # Per-user record of this run for `iops where`, created in run().
+        self.run_registry: Optional[RunRegistry] = None
 
         # Thread safety locks for parallel execution
         self._jobs_lock = threading.Lock()
@@ -2282,7 +2286,7 @@ class IOPSRunner(HasLogger):
             else:
                 self.accumulated_core_hours += core_hours_used
 
-        self._record_hook_status(status)
+        self._record_concluded_test(status)
 
         # Check for fail-fast mode
         if getattr(self.args, 'fail_fast', False) and status in ("FAILED", "ERROR"):
@@ -2333,8 +2337,33 @@ class IOPSRunner(HasLogger):
             return "budget_exceeded"
         return "completed"
 
-    def _record_hook_status(self, status: str) -> None:
-        """Feed one concluded test to the hook manager (main thread only)."""
+    def _start_run_registry(self) -> None:
+        """Record this run in the per-user registry read by `iops where`."""
+        if registry_disabled():
+            return
+        config_file = getattr(self.args, 'config_file', None)
+        if not isinstance(config_file, (str, Path)):
+            config_file = None
+        try:
+            self.run_registry = RunRegistry(
+                benchmark_name=self.cfg.benchmark.name,
+                run_dir=Path(self.cfg.benchmark.workdir),
+                config_file=Path(config_file) if config_file else None,
+                executor=self.cfg.benchmark.executor,
+                iops_version=_get_iops_version(),
+                logger=self.logger,
+            )
+            self.run_registry.start()
+        except Exception as e:
+            self.logger.debug(f"Run registry unavailable: {e}")
+            self.run_registry = None
+
+    def _record_concluded_test(self, status: str) -> None:
+        """Feed one concluded test to the hook manager and run registry (main thread only)."""
+        if self.run_registry is not None:
+            self.run_registry.record_test(
+                status, total=self.planner.get_progress().get('total', 0)
+            )
         if self.hooks is None:
             return
         self.hooks.record(
@@ -2438,7 +2467,7 @@ class IOPSRunner(HasLogger):
                     if execution_index:
                         self._write_status_file(test, status='SKIPPED')
                     self.planner.record_completed_test(test)
-                    self._record_hook_status('SKIPPED')
+                    self._record_concluded_test('SKIPPED')
                     continue
 
                 # An interrupt may have landed between next_test() and here;
@@ -2522,7 +2551,7 @@ class IOPSRunner(HasLogger):
                             if execution_index:
                                 self._write_status_file(test, status='SKIPPED')
                             self.planner.record_completed_test(test)
-                            self._record_hook_status('SKIPPED')
+                            self._record_concluded_test('SKIPPED')
                             continue
 
                         # An interrupt may have landed mid-batch; stop
@@ -2615,6 +2644,9 @@ class IOPSRunner(HasLogger):
         # Write initial metadata file with static config-derived fields so that
         # a usable file exists even if the process is forcefully killed.
         self._init_run_metadata()
+
+        # Tell `iops where` this run exists (best effort, never fatal).
+        self._start_run_registry()
 
         # Start maintaining the status roll-up so watch/find can read one file
         # instead of scanning every execution folder. Mirrors the index root.
@@ -2825,6 +2857,15 @@ class IOPSRunner(HasLogger):
             if self.status_rollup is not None:
                 self.status_rollup.close(complete=True)
                 self.status_rollup = None
+
+            # Mark the registry record ended before the slower report step, so
+            # a failing report cannot leave it claiming the run is alive.
+            if self.run_registry is not None:
+                self.run_registry.finish(
+                    outcome=self._run_outcome(crashed),
+                    total=self.planner.get_progress().get('total', 0),
+                )
+                self.run_registry = None
 
             # Auto-generate report last: it reads the run metadata (timing,
             # system environment) and __iops_resource_summary.csv written above.

@@ -35,6 +35,7 @@ iops <subcommand> [arguments] [options]
 | `iops archive <create\|extract>` | Archive and extract workdirs |
 | `iops cache <create\|rebuild\|list\|show\|stats>` | Cache management |
 | `iops convert <file.xml>` | Convert JUBE XML to IOPS YAML |
+| `iops where [name]` | Show where your runs are executing |
 
 ## Subcommand Reference
 
@@ -394,6 +395,45 @@ iops hooks test benchmark.yaml --event finish --render-only
 ```
 
 See the [Hooks guide](../hooks) for the full feature description.
+
+### where - Locate Your Runs
+
+```bash
+iops where [name] [options]
+```
+
+Lists the runs you started with `iops run`: the run folder, the host and PID, the progress, the config file, and how to get back to the terminal. This helps when a long benchmark was started on a cluster login node and the next ssh lands on another one, or when the run folder was forgotten.
+
+Every `iops run` records itself in one small JSON file per run under `$IOPS_STATE_DIR/runs/`, which defaults to `$XDG_STATE_HOME/iops/runs/` (`~/.local/state/iops/runs/`). Since the home directory is normally shared between the login nodes of a cluster, `iops where` on any login node sees runs started on the others. The record is refreshed every minute while the run is alive and marked with its outcome when it ends (`completed`, `interrupted`, `crashed`, `fail_fast`, or `budget_exceeded`). Dry runs are not recorded.
+
+A run that vanished without ending (killed with `SIGKILL`, a node reboot) is detected as follows:
+- On the host where it runs, IOPS checks that the process is still alive, and on Linux that its PID was not reused. A dead process is shown as `lost`.
+- From another host only the heartbeat can tell: a run without a heartbeat for 5 minutes is shown as `stale` (it may only be late), and after a day as `lost`.
+
+When the run was started inside `screen` or `tmux`, the output gives the command to reattach, for example `ssh login02 && screen -r 48100.iops`. Runs started inside a SLURM job (single-allocation mode) show the job ID instead.
+
+Records are cleaned up automatically: each `iops run` and `iops where` deletes ended and lost records older than 30 days, and keeps at most 200 records. Running and stale records are never deleted.
+
+**Arguments and options:**
+- `name` - Only show runs whose benchmark name or run folder contains this text (case-insensitive)
+- `-a, --all` - Also show ended and lost runs (by default only running and stale ones; if there are none, the most recent run is shown)
+- `-q, --path` - Print only the run folder of the most recent match, preferring a running one. Exits with status 1 if nothing matches
+- `--json` - Print the matching records as JSON, with the resolved `state` and the record file path
+- `--prune` - Delete old records now
+
+**Environment variables:**
+- `IOPS_STATE_DIR` - Use this directory instead of `$XDG_STATE_HOME/iops` (records go in its `runs/` subfolder)
+- `IOPS_NO_RUN_REGISTRY` - Set to `1` to stop `iops run` from recording runs
+
+**Examples:**
+
+```bash
+iops where                   # runs in progress
+iops where ior               # only runs whose name or folder contains "ior"
+iops where --all             # include finished runs
+cd "$(iops where -q)"        # jump to the folder of the latest run
+iops find "$(iops where -q)" --watch
+```
 
 ### --version - Show Version
 
