@@ -19,7 +19,9 @@ from iops.config.models import (
     MetricConfig,
     InputFileConfig,
     ConfigValidationError,
+    PapiProbeConfig,
 )
+from iops.papi.config import papi_active
 from iops.execution.constraints import (
     filter_execution_matrix,
     classify_constraints,
@@ -372,6 +374,9 @@ class ExecutionInstance:
 
     output_exclude: List[str] = field(default_factory=list)
 
+    # PAPI probe config (None unless benchmark.probes.papi is present and enabled)
+    papi_config: Optional[PapiProbeConfig] = None
+
    
 
     # ---------- Internal helpers for vars & context ---------- #
@@ -470,8 +475,22 @@ class ExecutionInstance:
         }
         ctx["vars"] = all_vars
         ctx["os_env"] = dict(os.environ)
+        if self.papi_config is not None and self.papi_config.enabled:
+            from iops.papi.env import render_inline_env
+            ctx["papi"] = {"env": render_inline_env(self.papi_env())}
 
         return ctx
+
+    def papi_events(self) -> List[str]:
+        """Events for the PAPI probe (Task 9 adds template rendering)."""
+        return list(self.papi_config.events) if self.papi_config else []
+
+    def papi_env(self) -> Dict[str, str]:
+        """Environment exported for the PAPI probe, or {} when it is not active."""
+        if self.papi_config is None or not self.papi_config.enabled:
+            return {}
+        from iops.papi.env import build_papi_env
+        return build_papi_env(self.papi_config, Path(self.execution_dir), self.papi_events())
 
     # ---------- Exposed vars property (read-only union) ---------- #
 
@@ -1003,6 +1022,10 @@ def create_execution_instance(
         output_type=output_type,
         output_table=output_table,
         output_exclude=output_exclude,
+        papi_config=(
+            cfg.benchmark.probes.papi
+            if papi_active(cfg.benchmark.probes) else None
+        ),
     )
 
     # Validate constraints using computed vars (base + derived).

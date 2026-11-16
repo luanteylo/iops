@@ -958,6 +958,9 @@ def _build_version_probe_script(versions: Dict[str, str], exec_dir: str) -> str:
     return "\n".join(lines)
 
 
+# Filename for the PAPI probe script - exports PAPI env vars (sourced, no background process)
+RUNTIME_PAPI_FILENAME = "__iops_runtime_papi.sh"
+
 # Filename for the GPU sampler script - runs during execution to collect GPU metrics
 # Naming convention: __iops_runtime_* for scripts that run during benchmark execution
 RUNTIME_GPU_SAMPLER_FILENAME = "__iops_runtime_gpu_sampler.sh"
@@ -1736,9 +1739,12 @@ class BasePlanner(ABC, HasLogger):
         system_snapshot = probes.system_snapshot if probes else self.cfg.benchmark.collect_system_info
         version_probe = probes.versions if probes else None
 
+        from iops.papi.config import papi_active
+        papi = probes.papi if probes and papi_active(probes) else None
+
         # If no features enabled, return script unchanged
         if (not resource_sampling and not gpu_sampling and not io_sampling
-                and not system_snapshot and not version_probe):
+                and not system_snapshot and not version_probe and not papi):
             return script_text
 
         # Build list of source lines to inject
@@ -1804,6 +1810,16 @@ class BasePlanner(ABC, HasLogger):
             with open(io_sampler_file, "w") as f:
                 f.write(io_sampler_script)
             source_lines.append(f'source "{io_sampler_file}"  # disable: probes.io_sampling: false')
+
+        if papi:
+            # Exports PAPI env vars in the user's shell; no sampler, launcher or exit hook.
+            from iops.papi.env import build_papi_env, render_runtime_script
+            events = test.papi_events() if test is not None else list(papi.events)
+            papi_script = render_runtime_script(build_papi_env(papi, exec_dir, events))
+            papi_file = exec_dir / RUNTIME_PAPI_FILENAME
+            with open(papi_file, "w") as f:
+                f.write(papi_script)
+            source_lines.append(f'source "{papi_file}"  # disable: probes.papi.enabled: false')
 
         # 3. At-exit scripts (run on script exit via trap)
         if system_snapshot:

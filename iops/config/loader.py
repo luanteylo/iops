@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Set, Tuple, Optional
 from pathlib import Path
 import ast
+import logging
 import re
 import yaml
 import os
@@ -15,6 +16,9 @@ from jinja2 import Environment, StrictUndefined, TemplateSyntaxError
 from jinja2.exceptions import UndefinedError
 
 from iops.deps import install_hint, is_available
+from iops.papi.config import papi_active, parse_papi_config
+
+_log = logging.getLogger(__name__)
 
 PYARROW_AVAILABLE = is_available("parquet")   # parquet output sinks
 SKOPT_AVAILABLE = is_available("bayesian")    # Bayesian search method
@@ -72,7 +76,7 @@ ALLOWED_BENCHMARK_KEYS = {
     "parallel",
 }
 
-ALLOWED_PROBES_KEYS = {"system_snapshot", "execution_index", "resource_sampling", "gpu_sampling", "io_sampling", "io_paths", "sampling_interval", "versions"}
+ALLOWED_PROBES_KEYS = {"system_snapshot", "execution_index", "resource_sampling", "gpu_sampling", "io_sampling", "io_paths", "sampling_interval", "versions", "papi"}
 
 ALLOWED_SLURM_OPTIONS_KEYS = {"commands", "poll_interval", "allocation"}
 ALLOWED_SLURM_COMMANDS_KEYS = {"submit", "status", "info", "cancel"}
@@ -1146,6 +1150,7 @@ def _parse_to_config(data: Dict[str, Any], config_dir: Path) -> GenericBenchmark
             io_paths=probes_data.get("io_paths"),
             sampling_interval=probes_data.get("sampling_interval", 1.0),
             versions=_parse_version_probe(probes_data.get("versions")),
+            papi=parse_papi_config(probes_data.get("papi"), _log),
         )
 
         # Warn if old fields are also present (new takes precedence)
@@ -2339,6 +2344,20 @@ def validate_yaml_config(config_path: Path, machine: Optional[str] = None) -> Li
     return errors
 
 
+def _is_papi_metric(cfg: GenericBenchmarkConfig, name: str) -> bool:
+    """True if ``name`` can be produced by the enabled PAPI probe."""
+    probes = cfg.benchmark.probes
+    if not papi_active(probes) or not name.startswith("papi_"):
+        return False
+    regions = probes.papi.regions
+    if not regions:
+        return True
+    from iops.papi.naming import sanitize_name
+    return name == "papi_ranks_reported" or any(
+        name.startswith(f"papi_{sanitize_name(r)}_") for r in regions
+    )
+
+
 def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
     """
     Validate a GenericBenchmarkConfig object.
@@ -2544,6 +2563,12 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
                 f"var '{name}' conflicts with a built-in template variable. "
                 f"Reserved names: {sorted(_RESERVED_TEMPLATE_VARS)}"
             )
+
+    if "papi" in cfg.vars and papi_active(cfg.benchmark.probes):
+        raise ConfigValidationError(
+            "var 'papi' conflicts with the {{ papi.env }} template variable provided by "
+            "benchmark.probes.papi. Rename the variable or disable the probe."
+        )
 
     valid_var_types = ("int", "float", "str", "bool", "list")
     for name, v in cfg.vars.items():
@@ -3003,7 +3028,7 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
                     valid_metrics.add(metric.name)
 
         objective_metric = cfg.benchmark.bayesian_config.objective_metric
-        if objective_metric not in valid_metrics:
+        if objective_metric not in valid_metrics and not _is_papi_metric(cfg, objective_metric):
             raise ConfigValidationError(
                 f"bayesian_config.objective_metric '{objective_metric}' is not a valid metric. "
                 f"Available metrics from parser: {sorted(valid_metrics)}"

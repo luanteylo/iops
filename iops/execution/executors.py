@@ -23,6 +23,7 @@ from iops.fileutils import atomic_write_json
 from iops.config.models import GenericBenchmarkConfig
 from iops.execution.matrix import ExecutionInstance
 from iops.execution.parser import parse_metrics_from_execution, ParserError
+from iops.papi.collect import store_papi_metrics
 
 if TYPE_CHECKING:
     pass
@@ -338,6 +339,10 @@ class BaseExecutor(ABC, HasLogger):
         if sysinfo:
             test.metadata["__sysinfo"] = sysinfo
 
+    def _store_papi_metrics(self, test: ExecutionInstance) -> None:
+        """Collect PAPI probe metrics into test metadata (no-op if probe is off)."""
+        store_papi_metrics(test, self.cfg.benchmark.probes, self.logger)
+
     # ------------------------------------------------------------------ #
     # Post-processing and output helpers
     # ------------------------------------------------------------------ #
@@ -592,6 +597,9 @@ class LocalExecutor(BaseExecutor):
 
         # Collect system info from compute node (if probe was enabled)
         self._store_system_info(test)
+
+        # Collect PAPI hardware-counter metrics (opt-in probe)
+        self._store_papi_metrics(test)
 
 
 # ============================================================================ #

@@ -199,6 +199,25 @@ class BayesianConfig:
 
 
 @dataclass
+class PapiProbeConfig:
+    """
+    Configuration for the opt-in PAPI hardware-counter probe (``probes.papi``).
+
+    Attributes:
+        events: PAPI events to count (one per entry; joined into PAPI_EVENTS).
+        enabled: Set to false to keep the section but turn the probe off.
+        env: Extra environment variables exported to the run (e.g. KOKKOS_TOOLS_LIBS).
+        regions: Only report these regions (default: every region found).
+        aggregate: How per-rank values are combined: sum, mean, max or min.
+    """
+    events: List[str]
+    enabled: bool = True
+    env: Dict[str, str] = field(default_factory=dict)
+    regions: Optional[List[str]] = None
+    aggregate: Literal["sum", "mean", "max", "min"] = "sum"
+
+
+@dataclass
 class ProbesConfig:
     """
     Configuration for IOPS probes (system monitoring and execution tracking).
@@ -242,6 +261,7 @@ class ProbesConfig:
     io_paths: Optional[List[str]] = None  # Restrict I/O sampling to the storage behind these paths
     sampling_interval: float = 1.0    # Was: trace_interval
     versions: Optional[Dict[str, str]] = None  # name -> shell command capturing a software/library version
+    papi: Optional[PapiProbeConfig] = None     # PAPI hardware counters (opt-in)
 
 
 @dataclass
