@@ -271,6 +271,62 @@ class TestPapiReader:
         assert len(warnings) == 1
 
 
+class TestPapiAggregate:
+    def _two_ranks(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("R", {"PAPI_TOT_CYC": "60"})]})
+        write_rank(tmp_path, 1, {0: [("R", {"PAPI_TOT_CYC": "40"})]})
+
+    @pytest.mark.parametrize(
+        "agg,expected", [("sum", 100), ("mean", 50), ("max", 60), ("min", 40)]
+    )
+    def test_reductions(self, tmp_path, agg, expected):
+        self._two_ranks(tmp_path)
+        res = collect_papi(tmp_path, None, agg, _LOG)
+        assert res.metrics["papi_r_tot_cyc"] == expected
+
+    @pytest.mark.parametrize("agg", ["sum", "mean", "max", "min"])
+    def test_count_is_max_whatever_aggregate(self, tmp_path, agg):
+        for rank in (0, 1):
+            write_rank(tmp_path, rank, {0: [("timeloop", {"PAPI_TOT_CYC": "1"})] * 3})
+        res = collect_papi(tmp_path, None, agg, _LOG)
+        assert res.metrics["papi_timeloop_count"] == 3
+
+    def test_ranks_reported(self, tmp_path):
+        for rank in range(3):
+            write_rank(tmp_path, rank, {0: [("R", {"PAPI_TOT_CYC": "1"})]})
+        res = collect_papi(tmp_path, None, "sum", _LOG)
+        assert res.metrics["papi_ranks_reported"] == 3
+
+    def test_mean_over_ranks_that_report_region(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("R", {"PAPI_TOT_CYC": "60"})]})
+        write_rank(tmp_path, 1, {0: [("other", {"PAPI_TOT_CYC": "1"})]})
+        res = collect_papi(tmp_path, None, "mean", _LOG)
+        assert res.metrics["papi_r_tot_cyc"] == 60
+        assert res.metrics["papi_ranks_reported"] == 2
+
+    def test_cross_boundary_collision_warns_and_keeps_first(self, tmp_path, caplog):
+        write_rank(tmp_path, 0, {0: [("a", {"b_c": "1"}), ("a_b", {"c": "2"})]})
+        with caplog.at_level(logging.WARNING, logger="test_papi_reader"):
+            res = collect_papi(tmp_path, None, "sum", logging.getLogger("test_papi_reader"))
+        assert res.metrics["papi_a_b_c"] == 1
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        msg = warnings[0].getMessage()
+        assert "papi_a_b_c" in msg and "'a'" in msg and "'a_b'" in msg
+
+    def test_event_named_count_does_not_overwrite_count(self, tmp_path, caplog):
+        write_rank(tmp_path, 0, {0: [("R", {"count": "99", "PAPI_TOT_CYC": "1"})] * 2})
+        with caplog.at_level(logging.WARNING, logger="test_papi_reader"):
+            res = collect_papi(tmp_path, None, "sum", logging.getLogger("test_papi_reader"))
+        assert res.metrics["papi_r_count"] == 2
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+    def test_region_cannot_clobber_ranks_reported(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("ranks", {"reported": "7"})]})
+        res = collect_papi(tmp_path, None, "sum", _LOG)
+        assert res.metrics["papi_ranks_reported"] == 1
+
+
 # ---------------------------------------------------------------------------
 # Task 3: runtime script, env builder, {{ papi.env }}
 # ---------------------------------------------------------------------------
@@ -580,3 +636,291 @@ class TestPapiEndToEnd:
             for region in ("timeloop", "solve"):
                 assert float(row[f"metrics.papi_{region}_tot_cyc"]) == expected
                 assert float(row[f"metrics.papi_{region}_count"]) == ITERS
+
+
+# --------------------------------------------------------------------------- #
+# Task 7: collection in the Slurm executors
+# --------------------------------------------------------------------------- #
+
+import json as _json
+from unittest.mock import patch
+
+from iops.config.models import PapiProbeConfig
+from iops.execution.executors import (
+    BaseExecutor,
+    KICKOFF_STATUS_FILENAME,
+    KickoffSingleAllocationExecutor,
+    SlurmExecutor,
+)
+
+
+def _slurm_cfg():
+    cfg = Mock()
+    cfg.execution.status_check_delay = 1
+    cfg.benchmark.slurm_options = None
+    cfg.benchmark.probes = SimpleNamespace(
+        papi=PapiProbeConfig(events=["PAPI_TOT_CYC"], enabled=True)
+    )
+    return cfg
+
+
+def _kickoff_cfg():
+    cfg = Mock()
+    cfg.execution.status_check_delay = 1
+    cfg.benchmark.slurm_options.allocation.test_timeout = 300
+    cfg.benchmark.probes = SimpleNamespace(
+        papi=PapiProbeConfig(events=["PAPI_TOT_CYC"], enabled=True)
+    )
+    return cfg
+
+
+def _slurm_test(tmp_path):
+    exec_dir = tmp_path / "exec_001"
+    exec_dir.mkdir(parents=True, exist_ok=True)
+    test = Mock()
+    test.execution_id = 1
+    test.execution_dir = exec_dir
+    test.post_script_file = None
+    test.metadata = {"__jobid": "12345"}
+    metric = Mock()
+    metric.name = "bw"
+    test.parser = Mock()
+    test.parser.metrics = [metric]
+    return test
+
+
+def _run_slurm(executor, test, parse_ok=True):
+    with patch.object(executor, "_squeue_state", return_value=None), \
+         patch.object(executor, "_scontrol_info",
+                      return_value={"state": "COMPLETED", "exitcode": "0:0"}), \
+         patch.object(executor, "_try_parse_metrics", return_value=parse_ok):
+        executor.wait_and_collect(test)
+
+
+def _run_kickoff(executor, test, status="SUCCEEDED", parse_ok=True):
+    (test.execution_dir / KICKOFF_STATUS_FILENAME).write_text(
+        _json.dumps({"status": status})
+    )
+    executor.status_poll_interval = 0
+    with patch.object(executor, "_try_parse_metrics", return_value=parse_ok):
+        executor.wait_and_collect(test)
+
+
+class TestPapiSlurm:
+    def test_slurm_collects_rank_files(self, tmp_path):
+        ex = SlurmExecutor(_slurm_cfg())
+        test = _slurm_test(tmp_path)
+        _write_two_ranks(test)
+        _run_slurm(ex, test)
+        assert test.metadata["metrics"]["papi_timeloop_tot_cyc"] == 60
+        assert test.metadata["__papi"]["ranks_reported"] == 2
+
+    def test_kickoff_collects_rank_files(self, tmp_path):
+        ex = KickoffSingleAllocationExecutor(_kickoff_cfg(), tmp_path / "k.sh")
+        test = _slurm_test(tmp_path)
+        _write_two_ranks(test)
+        _run_kickoff(ex, test)
+        assert test.metadata["metrics"]["papi_timeloop_tot_cyc"] == 60
+        assert test.metadata["__papi"]["ranks_reported"] == 2
+
+    def test_slurm_hook_called_once_on_success(self, tmp_path):
+        ex = SlurmExecutor(_slurm_cfg())
+        test = _slurm_test(tmp_path)
+        with patch.object(BaseExecutor, "_store_papi_metrics") as spy:
+            _run_slurm(ex, test)
+        spy.assert_called_once_with(test)
+
+    def test_kickoff_hook_called_once_on_success(self, tmp_path):
+        ex = KickoffSingleAllocationExecutor(_kickoff_cfg(), tmp_path / "k.sh")
+        test = _slurm_test(tmp_path)
+        with patch.object(BaseExecutor, "_store_papi_metrics") as spy:
+            _run_kickoff(ex, test)
+        spy.assert_called_once_with(test)
+
+    def test_slurm_parser_failure_skips_papi(self, tmp_path):
+        ex = SlurmExecutor(_slurm_cfg())
+        test = _slurm_test(tmp_path)
+        _write_two_ranks(test)
+        with patch.object(BaseExecutor, "_store_papi_metrics") as spy:
+            _run_slurm(ex, test, parse_ok=False)
+        spy.assert_not_called()
+        assert "papi_timeloop_tot_cyc" not in test.metadata["metrics"]
+
+    def test_kickoff_parser_failure_skips_papi(self, tmp_path):
+        ex = KickoffSingleAllocationExecutor(_kickoff_cfg(), tmp_path / "k.sh")
+        test = _slurm_test(tmp_path)
+        _write_two_ranks(test)
+        # Kickoff has no early return: the hook runs, but the status was
+        # downgraded to FAILED so store_papi_metrics must collect nothing.
+        _run_kickoff(ex, test, parse_ok=False)
+        assert test.metadata["__executor_status"] == ex.STATUS_FAILED
+        assert "papi_timeloop_tot_cyc" not in test.metadata["metrics"]
+
+
+class TestPapiPreflight:
+    @pytest.fixture
+    def stubs(self, tmp_path, monkeypatch):
+        """Stub papi_avail/papi_native_avail; known names come from env vars."""
+        import os
+        binroot = tmp_path / "bin"
+        binroot.mkdir()
+        for tool, var in (("papi_avail", "STUB_PAPI_EVENTS"),
+                          ("papi_native_avail", "STUB_PAPI_NATIVE")):
+            f = binroot / tool
+            f.write_text(
+                "#!/bin/bash\n"
+                f'for e in ${var}; do [ "$e" = "$2" ] && exit 0; done\nexit 1\n'
+            )
+            f.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{binroot}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("STUB_PAPI_EVENTS", "PAPI_TOT_INS PAPI_TOT_CYC")
+        monkeypatch.setenv("STUB_PAPI_NATIVE", "")
+        monkeypatch.delenv("KOKKOS_TOOLS_LIBS", raising=False)
+        import iops.papi.preflight as pf
+        paranoid = tmp_path / "paranoid"
+        paranoid.write_text("2\n")
+        monkeypatch.setattr(pf, "PERF_EVENT_PARANOID_PATH", paranoid)
+        return binroot
+
+    def _cfg(self, sample_config_dict, tmp_path, events=("PAPI_TOT_INS",), env=None,
+             executor="local"):
+        papi = {"events": list(events)}
+        if env:
+            papi["env"] = env
+        cfg = _load(sample_config_dict, tmp_path, papi=papi)
+        cfg.benchmark.executor = executor
+        return cfg
+
+    def _run(self, cfg, caplog):
+        from iops.papi.preflight import check_papi_compatibility
+        logger = logging.getLogger("papi_preflight_test")
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            check_papi_compatibility(cfg, logger)
+        return [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_all_good_keeps_enabled_no_warning(self, stubs, sample_config_dict, tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        assert self._run(cfg, caplog) == []
+        assert cfg.benchmark.probes.papi.enabled
+
+    def test_missing_papi_avail_disables_local(self, stubs, sample_config_dict, tmp_path,
+                                               monkeypatch, caplog):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        warns = self._run(cfg, caplog)
+        assert not cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1
+        assert "papi_avail" in warns[0].message and "papi_component_avail" in warns[0].message
+
+    def test_unknown_event_disables_local_single_warning(self, stubs, sample_config_dict,
+                                                         tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path,
+                        events=["PAPI_TOT_INS", "BAD_ONE", "BAD_TWO"])
+        warns = self._run(cfg, caplog)
+        assert not cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1
+        assert "BAD_ONE" in warns[0].message and "BAD_TWO" in warns[0].message
+        assert "papi_component_avail" in warns[0].message
+
+    def test_native_event_is_accepted(self, stubs, sample_config_dict, tmp_path,
+                                      monkeypatch, caplog):
+        monkeypatch.setenv("STUB_PAPI_NATIVE", "NATIVE_EV")
+        cfg = self._cfg(sample_config_dict, tmp_path, events=["NATIVE_EV"])
+        assert self._run(cfg, caplog) == []
+        assert cfg.benchmark.probes.papi.enabled
+
+    def test_instant_suffix_stripped_for_check(self, stubs, sample_config_dict, tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path, events=["PAPI_TOT_INS=instant"])
+        assert self._run(cfg, caplog) == []
+        assert cfg.benchmark.probes.papi.enabled
+
+    def test_templated_event_skipped(self, stubs, sample_config_dict, tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path, events=["{{ nodes }}_EV"])
+        assert self._run(cfg, caplog) == []
+        assert cfg.benchmark.probes.papi.enabled
+
+    def test_missing_connector_disables_local(self, stubs, sample_config_dict, tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path,
+                        env={"KOKKOS_TOOLS_LIBS": str(tmp_path / "nope.so")})
+        warns = self._run(cfg, caplog)
+        assert not cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1 and "KOKKOS_TOOLS_LIBS" in warns[0].message
+
+    def test_existing_connector_ok(self, stubs, sample_config_dict, tmp_path, caplog):
+        lib = tmp_path / "libkp.so"
+        lib.write_text("")
+        cfg = self._cfg(sample_config_dict, tmp_path, env={"KOKKOS_TOOLS_LIBS": str(lib)})
+        assert self._run(cfg, caplog) == []
+        assert cfg.benchmark.probes.papi.enabled
+
+    def test_kokkos_tools_libs_in_environ_warns(self, stubs, sample_config_dict, tmp_path,
+                                                monkeypatch, caplog):
+        monkeypatch.setenv("KOKKOS_TOOLS_LIBS", "/somewhere/else.so")
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        warns = self._run(cfg, caplog)
+        assert cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1
+        assert "KOKKOS_TOOLS_LIBS" in warns[0].message
+        assert "papi_avail" in warns[0].message
+
+    def test_paranoid_3_warns(self, stubs, sample_config_dict, tmp_path, monkeypatch, caplog):
+        import iops.papi.preflight as pf
+        pf.PERF_EVENT_PARANOID_PATH.write_text("3\n")
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        warns = self._run(cfg, caplog)
+        assert cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1 and "perf_event_paranoid" in warns[0].message
+        assert "papi_component_avail" in warns[0].message
+
+    def test_non_bash_disables(self, stubs, sample_config_dict, tmp_path, caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        cfg.scripts[0].script_template = "#!/bin/sh\necho hi\n"
+        warns = self._run(cfg, caplog)
+        assert not cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1
+        assert "papi_avail" in warns[0].message
+
+    def test_slurm_preflight_never_disables(self, stubs, sample_config_dict, tmp_path,
+                                            monkeypatch, caplog):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        cfg = self._cfg(sample_config_dict, tmp_path, executor="slurm",
+                        env={"KOKKOS_TOOLS_LIBS": str(tmp_path / "nope.so")})
+        warns = self._run(cfg, caplog)
+        assert cfg.benchmark.probes.papi.enabled
+        assert warns and all("papi_avail" in w.message for w in warns)
+
+    def test_slurm_unknown_events_warn_keep_enabled(self, stubs, sample_config_dict, tmp_path,
+                                                    caplog):
+        cfg = self._cfg(sample_config_dict, tmp_path, events=["BAD_ONE"], executor="slurm")
+        warns = self._run(cfg, caplog)
+        assert cfg.benchmark.probes.papi.enabled
+        assert len(warns) == 1 and "BAD_ONE" in warns[0].message
+
+    def test_slurm_skips_paranoid(self, stubs, sample_config_dict, tmp_path, caplog):
+        import iops.papi.preflight as pf
+        pf.PERF_EVENT_PARANOID_PATH.write_text("3\n")
+        cfg = self._cfg(sample_config_dict, tmp_path, executor="slurm")
+        assert self._run(cfg, caplog) == []
+
+    def test_event_check_timeout_counts_unknown(self, stubs, sample_config_dict, tmp_path,
+                                                monkeypatch, caplog):
+        import subprocess
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(a[0], 10)
+        monkeypatch.setattr(subprocess, "run", boom)
+        cfg = self._cfg(sample_config_dict, tmp_path)
+        self._run(cfg, caplog)
+        assert not cfg.benchmark.probes.papi.enabled
+
+    def test_probe_absent_runs_no_subprocess(self, stubs, sample_config_dict, tmp_path,
+                                             monkeypatch, caplog):
+        import subprocess
+        from unittest import mock
+        cfg = _load(sample_config_dict, tmp_path)
+        with mock.patch.object(subprocess, "run") as run:
+            assert self._run(cfg, caplog) == []
+        run.assert_not_called()

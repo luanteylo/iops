@@ -10,6 +10,7 @@ from iops.papi.naming import metric_name, sanitize_name
 
 HL_SUBDIR = "papi_hl_output"
 RANK_GLOB = "rank_*.json"
+RANKS_REPORTED_METRIC = "papi_ranks_reported"
 STRUCTURAL_KEYS = frozenset({"name", "parent_region_id"})
 
 
@@ -89,6 +90,14 @@ def read_rank_file(path: Path) -> RankData:
     return result
 
 
+_REDUCERS = {
+    "sum": sum,
+    "mean": lambda vals: sum(vals) / len(vals),
+    "max": max,
+    "min": min,
+}
+
+
 def collect_papi(
     papi_dir: Path,
     regions: Optional[List[str]],
@@ -97,9 +106,13 @@ def collect_papi(
 ) -> Optional[PapiCollection]:
     """Read ``<papi_dir>/papi_hl_output/rank_*.json`` into IOPS metrics.
 
-    Returns None when no rank file exists. Ranks are combined by sum for now
-    (``aggregate`` is accepted for later tasks); instance counts use max.
+    Returns None when no rank file exists. Event values are combined over the
+    ranks that report them with ``aggregate`` (sum, mean, max or min); instance
+    counts always use max. ``papi_ranks_reported`` counts the valid rank files.
+    Metric names are checked once, after sanitizing: when two sources map to
+    the same name the first wins and a warning names both.
     """
+    reduce_values = _REDUCERS[aggregate]
     out_dir = Path(papi_dir) / HL_SUBDIR
     files = sorted(out_dir.glob(RANK_GLOB)) if out_dir.is_dir() else []
     if not files:
@@ -107,7 +120,8 @@ def collect_papi(
 
     ranks: List[RankData] = []
     skipped: List[Path] = []
-    totals: Dict[str, Dict[str, float]] = {}
+    # region -> event -> one value per rank that reports it
+    values: Dict[str, Dict[str, List[float]]] = {}
     counts: Dict[str, int] = {}
     for path in files:
         try:
@@ -118,39 +132,40 @@ def collect_papi(
             continue
         ranks.append(rd)
         for region, events in rd.totals.items():
-            dest = totals.setdefault(region, {})
+            dest = values.setdefault(region, {})
             for ev, val in events.items():
-                dest[ev] = dest.get(ev, 0) + val
+                dest.setdefault(ev, []).append(val)
         for region, n in rd.counts.items():
             counts[region] = max(counts.get(region, 0), n)
 
     metrics: Dict[str, float] = {}
-    seen_regions: Dict[str, str] = {}
-    for region in sorted(set(totals) | set(counts)):
+    sources: Dict[str, str] = {RANKS_REPORTED_METRIC: "the rank counter"}
+    clashes: Dict[str, List[str]] = {}  # losing source -> descriptions
+
+    def add(name: str, source: str, value: float, loser: str) -> None:
+        if name in sources:
+            clashes.setdefault(loser, []).append(f"{name} (kept {sources[name]})")
+            return
+        sources[name] = source
+        metrics[name] = value
+
+    for region in sorted(set(values) | set(counts)):
         if regions is not None and region not in regions:
             continue
-        key = sanitize_name(region)
-        if key in seen_regions:
-            logger.warning(
-                f"PAPI: region {region!r} sanitizes to the same metric name as "
-                f"{seen_regions[key]!r}; keeping {seen_regions[key]!r}"
-            )
-            continue
-        seen_regions[key] = region
-        seen_events: Dict[str, str] = {}
-        for ev, val in sorted(totals.get(region, {}).items()):
-            name = metric_name(region, ev)
-            if name in seen_events:
-                logger.warning(
-                    f"PAPI: events {ev!r} and {seen_events[name]!r} in region "
-                    f"{region!r} map to metric {name!r}; keeping the first"
-                )
-                continue
-            seen_events[name] = ev
-            metrics[name] = val
-        metrics[f"papi_{key}_count"] = counts.get(region, 0)
+        # The instance count goes first so an event named "count" cannot take it.
+        add(f"papi_{sanitize_name(region)}_count", f"instance count of region {region!r}",
+            counts.get(region, 0), f"region {region!r}")
+        for ev, vals in sorted(values.get(region, {}).items()):
+            add(metric_name(region, ev), f"event {ev!r} of region {region!r}",
+                reduce_values(vals), f"region {region!r}")
 
-    metrics["papi_ranks_reported"] = len(ranks)
+    for loser, items in clashes.items():
+        logger.warning(
+            f"PAPI: {loser} maps to metric names already in use, dropped: "
+            + ", ".join(items)
+        )
+
+    metrics[RANKS_REPORTED_METRIC] = len(ranks)
     return PapiCollection(
         metrics=metrics, ranks=ranks, ranks_reported=len(ranks), skipped_files=skipped
     )

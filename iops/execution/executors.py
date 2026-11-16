@@ -951,6 +951,7 @@ class SlurmExecutor(BaseExecutor):
 
         # Collect system info from compute node (if probe was enabled)
         self._store_system_info(test)
+        self._store_papi_metrics(test)
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -1444,6 +1445,7 @@ class KickoffSingleAllocationExecutor(SlurmExecutor):
 
         # Collect system info from compute node (if probe was enabled)
         self._store_system_info(test)
+        self._store_papi_metrics(test)
 
     def _check_status_file(
         self,
