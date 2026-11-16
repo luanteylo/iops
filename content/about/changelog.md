@@ -5,6 +5,13 @@ weight: 40
 
 All notable changes to IOPS are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **PAPI hardware-counter probe.** An opt-in `benchmark.probes.papi` block records PAPI counters (CPU events, RAPL, NVML and other components) per application region, read through the Kokkos Tools PAPI connector or the PAPI high-level API. IOPS writes and sources `__iops_runtime_papi.sh` (exporting `PAPI_EVENTS`, `PAPI_OUTPUT_DIRECTORY`, `PAPI_HL_VERBOSE=1` and the `env` entries; `PAPI_EVENTS` and `PAPI_OUTPUT_DIRECTORY` set in `env` are ignored with a warning), and after each successful test turns the `rank_*.json` files into metrics named `papi_<region>_<event>`, plus `papi_<region>_count` and `papi_ranks_reported`. Every numeric key PAPI writes becomes a metric, so per-region `cycles` and `real_time_nsec` are always available. Keys are `enabled`, `events` (Jinja2 templates, rendered per test), `env`, `regions` and `aggregate` (`sum`, `mean`, `max`, `min`; instance counts always use `max`). `{{ papi.env }}` gives the same variables for commands that do not inherit the environment, for example `srun --export=NONE env {{ papi.env }} ./app`. Raw per-rank values are written to `__iops_papi_counts.csv`. A pre-flight check disables the probe for `executor: local` and only warns on Slurm. The report gains a Hardware Counters section (`reporting.sections.hardware_counters`), PAPI metrics can be plotted and used as the Bayesian `objective_metric`, and a run without parser metrics reports on the PAPI metrics. A variable named `papi` is rejected whenever a `papi` block is present. Without a `papi` block nothing changes, and PAPI is never required to install or run IOPS. See the [PAPI guide](/iops/user-guide/papi-probe/).
+- Serialized report configurations (`report_config.yaml` and the `reporting` block of `__iops_run_metadata.json`) now include the `reporting.sections.hardware_counters` key (default `true`), also for runs without the PAPI probe.
+
 ## [3.5.10] - 2026-10-26
 
 ### Added

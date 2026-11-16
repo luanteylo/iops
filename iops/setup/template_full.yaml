@@ -286,6 +286,23 @@ benchmark:
     #   - "{{ execution_dir }}"
     #   - "/scratch/input"
 
+    # papi: Record PAPI hardware counters per application region (opt-in, default: off)
+    # Requires PAPI and the Kokkos Tools PAPI connector installed on the machine; IOPS does
+    # not depend on PAPI. IOPS sources __iops_runtime_papi.sh (PAPI_EVENTS, PAPI_OUTPUT_DIRECTORY,
+    # PAPI_HL_VERBOSE=1 plus env) and reads PAPI's rank files after each successful test.
+    # Metrics: papi_<region>_<event>, papi_<region>_count, papi_ranks_reported
+    # (e.g. papi_timeloop_tot_cyc). Use {{ papi.env }} in a command to pass the variables
+    # explicitly, e.g. srun --export=NONE env {{ papi.env }} ./app
+    # papi:
+    #   enabled: true             # default: true
+    #   events:                   # required; Jinja2 templates allowed, no commas
+    #     - PAPI_TOT_INS
+    #     - PAPI_TOT_CYC
+    #   env:                      # PAPI_EVENTS and PAPI_OUTPUT_DIRECTORY are ignored here
+    #     KOKKOS_TOOLS_LIBS: /path/to/libkp_papi_connector.so
+    #   regions: [TimeLoop]       # default: every region found
+    #   aggregate: sum            # sum | mean | max | min (default: sum); applies across ranks
+
     # sampling_interval: Sampling interval in seconds (default: 1.0)
     # Shared by resource_sampling, gpu_sampling and io_sampling.
     # Lower values provide finer granularity but generate more data.

@@ -98,6 +98,12 @@ benchmark:
     io_sampling: boolean            #   Enable I/O tracing (default: false)
     io_paths: [string]              #   Required with io_sampling: what storage to measure
     sampling_interval: float        #   Sampling interval in seconds (default: 1.0)
+    papi:                           #   Optional: PAPI hardware counters (see PAPI Hardware Counters)
+      events: [string]              #     Required: PAPI events (Jinja2 templates allowed)
+      enabled: boolean              #     Default: true
+      env: {NAME: value}            #     Extra environment variables (e.g. KOKKOS_TOOLS_LIBS)
+      regions: [string]             #     Default: all regions
+      aggregate: sum|mean|max|min   #     Default: sum
     versions:                       #   Optional: capture software/library versions
       component_name: string        #   name -> shell command (e.g. "myapp --version")
 
@@ -206,6 +212,7 @@ Configuration for IOPS probes (system monitoring and execution tracking):
 | `io_paths` | *(required with `io_sampling`)* | The filesystems holding these paths are what gets measured, e.g. `["{{ execution_dir }}"]`. Jinja2 templates rendered per execution and resolved on the compute node. Requires `io_sampling: true`. See [Resource Sampling](../resource-tracing#scoping-to-the-storage-you-care-about) |
 | `sampling_interval` | `1.0` | Sampling interval in seconds for resource and GPU sampling |
 | `versions` | none | Capture software/library versions per execution. Mapping of component name to shell command. Captured after the benchmark body (via the exit handler, so tools loaded by the benchmark's own `module load` commands are in scope) into `__iops_versions.json`, and also written to the results sink as `version.<component>` columns. The HTML report shows a drift warning when versions differ across executions. |
+| `papi` | none (off) | Opt-in PAPI hardware counters per application region. A mapping with `events` (required list of PAPI events, Jinja2 templates allowed), `enabled` (default `true`), `env` (extra environment variables, e.g. `KOKKOS_TOOLS_LIBS`; `PAPI_EVENTS` and `PAPI_OUTPUT_DIRECTORY` are ignored), `regions` (default: all regions) and `aggregate` (`sum`, `mean`, `max` or `min`; default `sum`). Produces `papi_<region>_<event>` metrics. See [PAPI Hardware Counters](../papi-probe) |
 
 </details>
 
@@ -747,6 +754,7 @@ reporting:
     custom_plots: boolean       #   User-defined plots (default: true)
     gallery: boolean            #   Per-execution image gallery (default: true; auto-enabled when images exist)
     versions: boolean           #   Software versions table (default: true; auto-enabled when probe data exists)
+    hardware_counters: boolean  #   PAPI hardware counters table (default: true; shown when papi_* metrics exist)
 
   gallery:                      # Optional: per-execution image gallery
     enabled: boolean            #   Enable the gallery section (default: false)

@@ -589,6 +589,7 @@ class SectionConfig:
     custom_plots: bool = True
     gallery: bool = True                        # Auto-enabled when gallery is configured and images exist
     versions: bool = True                       # Auto-enabled when version probe data exists
+    hardware_counters: bool = True              # Shown when the PAPI probe recorded metrics
 
 
 @dataclass

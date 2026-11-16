@@ -521,21 +521,56 @@ class ReportGenerator:
     def _get_metrics(self) -> List[str]:
         """Get the benchmark metrics produced by parser scripts.
 
-        Resource sampling metrics (cpu_avg_pct, mem_peak_gb, etc.) are recorded
-        in the metadata so they remain available for custom plots, but they are
-        not benchmark metrics and must not appear in the standard metric sections
-        (summary, best configurations, search evolution, variable analysis).
-        They have their own dedicated Resource Sampling section. Filter them out
-        here using the sentinel script set by the runner.
+        Resource sampling metrics (cpu_avg_pct, mem_peak_gb, etc.) and PAPI
+        hardware-counter metrics are recorded in the metadata so they remain
+        available for custom plots, but they are not benchmark metrics and must
+        not appear in the standard metric sections (summary, best
+        configurations, search evolution, variable analysis). They have their
+        own dedicated sections. Filter them out here using the sentinel scripts
+        set by the runner.
+
+        Parser-less run with the PAPI probe: a few PAPI metrics stand in for
+        the benchmark metrics so the report can still be built. These are the
+        Bayesian ``objective_metric`` (if it is a registered PAPI metric), then
+        every ``papi_*_real_time_nsec`` and ``papi_ranks_reported`` in metadata
+        order, without duplicates. If none of these exist, all PAPI metrics are
+        used. Every PAPI metric stays in the Hardware Counters section.
         """
-        return [
+        metrics = [
             m['name'] for m in self.metadata['metrics']
-            if m.get('script') != self._RESOURCE_SAMPLING_SCRIPT
+            if m.get('script') not in (self._RESOURCE_SAMPLING_SCRIPT, self._PAPI_SCRIPT)
         ]
+        if not metrics:
+            metrics = self._papi_fallback_metrics()
+        return metrics
+
+    def _papi_metric_names(self) -> List[str]:
+        """Names of the PAPI probe metrics registered in run metadata, in order."""
+        return [
+            m['name'] for m in self.metadata.get('metrics', [])
+            if m.get('script') == self._PAPI_SCRIPT
+        ]
+
+    def _papi_fallback_metrics(self) -> List[str]:
+        """Benchmark metrics of a parser-less PAPI run (see _get_metrics)."""
+        papi = self._papi_metric_names()
+        bayesian = (self.metadata.get('benchmark') or {}).get('bayesian_config') or {}
+        objective = bayesian.get('objective_metric') or bayesian.get('target_metric')
+        selected = [objective] if objective in papi else []
+        selected += [
+            n for n in papi
+            if n.endswith("_real_time_nsec") or n == "papi_ranks_reported"
+        ]
+        selected = list(dict.fromkeys(selected))
+        return selected or papi
 
     # Sentinel script marking resource sampling metrics in run metadata.
     # Kept in sync with iops.execution.runner.RESOURCE_SAMPLING_SCRIPT.
     _RESOURCE_SAMPLING_SCRIPT = "__iops_resource_sampling"
+
+    # Sentinel script marking PAPI hardware-counter metrics in run metadata.
+    # Kept in sync with iops.execution.runner.PAPI_SCRIPT.
+    _PAPI_SCRIPT = "__iops_papi"
 
     def _get_var_column(self, var_name: str) -> str:
         """Get the column name for a variable in the dataframe."""
@@ -742,6 +777,7 @@ class ReportGenerator:
             custom_plots=data.get('sections', {}).get('custom_plots', True),
             gallery=data.get('sections', {}).get('gallery', True),
             versions=data.get('sections', {}).get('versions', True),
+            hardware_counters=data.get('sections', {}).get('hardware_counters', True),
         )
 
         gallery_data = data.get('gallery') or {}
@@ -1062,6 +1098,11 @@ class ReportGenerator:
         resource_html = self._generate_resource_sampling_section(report_vars)
         if resource_html:
             html_parts.append(resource_html)
+
+        # Hardware counters (PAPI probe)
+        hw_html = self._generate_hardware_counters_section(report_vars)
+        if hw_html:
+            html_parts.append(hw_html)
 
         # Custom plots defined by user in reporting config
         html_parts.append(self._generate_custom_plots_section(metrics, report_vars))
@@ -3055,6 +3096,56 @@ class ReportGenerator:
 
         html += "</table>\n</div>\n</details>\n"
         html += '</div>\n'
+        return html
+
+    def _generate_hardware_counters_section(self, report_vars: List[str]) -> str:
+        """
+        Generate the Hardware Counters section (PAPI probe metrics).
+
+        Shows min/mean/max across executions of the metrics registered in run
+        metadata by the PAPI probe (script ``__iops_papi``). Returns an empty
+        string when the section is disabled or the probe recorded no metric.
+        A parser metric that happens to be named ``papi_*`` is not included.
+        """
+        if not self.report_config.sections.hardware_counters:
+            return ""
+        df = getattr(self, 'df', None)
+        if df is None or df.empty:
+            return ""
+
+        prefix = self._get_metric_column("")
+        cols = sorted(
+            prefix + name for name in self._papi_metric_names()
+            if prefix + name in df.columns
+        )
+        if not cols:
+            return ""
+
+        rows = ""
+        for col in cols:
+            series = pd.to_numeric(df[col], errors='coerce').dropna()
+            if series.empty:
+                continue
+            name = html_module.escape(col[len(prefix):])
+            rows += (
+                f"<tr><td>{name}</td>"
+                f"<td>{series.min():.6g}</td>"
+                f"<td>{series.mean():.6g}</td>"
+                f"<td>{series.max():.6g}</td></tr>\n"
+            )
+        if not rows:
+            return ""
+
+        html = '<div class="metric-section">\n'
+        html += "<h2>Hardware Counters</h2>\n"
+        html += "<p>Hardware counters collected by the PAPI probe, per region. "
+        html += "These metrics are available for custom plots in the "
+        html += "<code>reporting.metrics</code> configuration.</p>\n"
+        html += "<details open>\n<summary>Hardware Counters Summary</summary>\n"
+        html += '<div class="details-content">\n<table>\n'
+        html += "<tr><th>Metric</th><th>Min</th><th>Mean</th><th>Max</th></tr>\n"
+        html += rows
+        html += "</table>\n</div>\n</details>\n</div>\n"
         return html
 
     def _generate_custom_plots_section(self, metrics: List[str], report_vars: List[str]) -> str:

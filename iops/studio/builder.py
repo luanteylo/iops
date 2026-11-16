@@ -48,7 +48,7 @@ SORT_MODES = ["index", "values"]
 REPORT_SECTIONS = [
     "test_summary", "best_results", "variable_impact", "parallel_coordinates",
     "bayesian_evolution", "bayesian_parameter_evolution", "resource_sampling",
-    "custom_plots", "gallery", "versions",
+    "custom_plots", "gallery", "versions", "hardware_counters",
 ]
 
 

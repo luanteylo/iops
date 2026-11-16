@@ -84,8 +84,9 @@ def check_papi_compatibility(cfg, logger) -> None:
 
     if "KOKKOS_TOOLS_LIBS" in os.environ:
         warnings.append(
-            "KOKKOS_TOOLS_LIBS is already set in the environment; the value from the "
-            "probe or the script takes precedence."
+            "KOKKOS_TOOLS_LIBS is already set in the submission environment "
+            f"({os.environ['KOKKOS_TOOLS_LIBS']}); probes.papi.env or the job script "
+            "overrides it if they set it."
         )
 
     if is_local:
@@ -99,11 +100,14 @@ def check_papi_compatibility(cfg, logger) -> None:
     if failures:
         if is_local:
             papi.enabled = False
-            msg = "PAPI probe disabled: " + "; ".join(failures)
+            msg = f"PAPI probe disabled: {'; '.join(failures)}. {_HINT}"
         else:
-            msg = "PAPI probe pre-flight (probe stays enabled on Slurm): " + "; ".join(failures)
+            msg = (
+                "PAPI probe pre-flight (probe stays enabled on Slurm): "
+                f"{'; '.join(failures)}. {_HINT} Set probes.papi.enabled: false to silence this."
+            )
         if logger:
-            logger.warning(f"{msg}. {_HINT} Set probes.papi.enabled: false to silence this.")
+            logger.warning(msg)
     if logger:
         for w in warnings:
             logger.warning(f"PAPI probe: {w} {_HINT}")

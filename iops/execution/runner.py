@@ -11,8 +11,10 @@ from iops.results.writer import save_test_execution
 from iops.results.status_rollup import StatusRollup, exec_key_for
 from iops.fileutils import atomic_write_json
 from iops.reporting.config_template import serialize_reporting_config, save_report_config_template
+from iops.papi.collect import cache_entry_matches
+from iops.papi.config import papi_active
 
-from typing import Optional, List, Set, Dict, Any
+from typing import Optional, List, Set, Dict, Any, Iterable
 from pathlib import Path
 from jinja2 import Template, StrictUndefined
 from jinja2.exceptions import UndefinedError
@@ -38,6 +40,7 @@ RESOURCE_SUMMARY_FILENAME = "__iops_resource_summary.csv"
 # Sentinel used as the "script" of resource sampling metrics in run metadata, so
 # the report can tell them apart from benchmark metrics produced by parser scripts.
 RESOURCE_SAMPLING_SCRIPT = "__iops_resource_sampling"
+PAPI_SCRIPT = "__iops_papi"
 
 # Copy of the input YAML configuration file
 CONFIG_COPY_FILENAME = "__iops_config.yaml"
@@ -253,6 +256,7 @@ class IOPSRunner(HasLogger):
         self._writer_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._budget_lock = threading.Lock()
+        self._papi_registered: Set[str] = set()  # guarded by _cache_lock
 
         # Thread pool (created in run(), stored for signal handler access)
         self._thread_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
@@ -988,6 +992,34 @@ class IOPSRunner(HasLogger):
 
         except Exception as e:
             self.logger.warning(f"Failed to write resource summary: {e}")
+
+    def _register_papi_metrics(self, names: Iterable[str]) -> None:
+        """
+        Append PAPI hardware-counter metric names to __iops_run_metadata.json.
+
+        Safe to call from several threads and for cached as well as executed
+        tests: the file is rewritten only when a name not yet registered appears.
+        """
+        with self._cache_lock:
+            new = [n for n in dict.fromkeys(names) if n not in self._papi_registered]
+            if not new:
+                return
+            metadata_path = self.cfg.benchmark.workdir / METADATA_FILENAME
+            if not metadata_path.exists():
+                return
+            try:
+                with open(metadata_path, 'r') as f:
+                    metadata = json.load(f)
+                metrics = metadata.setdefault('metrics', [])
+                existing = {m['name'] for m in metrics}
+                for name in new:
+                    if name not in existing:
+                        metrics.append({"name": name, "script": PAPI_SCRIPT})
+                atomic_write_json(metadata_path, metadata, indent=2,
+                                  default=self._json_serialize_helper)
+                self._papi_registered.update(new)
+            except Exception as e:
+                self.logger.warning(f"Failed to register PAPI metrics: {e}")
 
     # Columns in the resource summary that are not metrics (identifiers or user vars)
     _RESOURCE_NON_METRIC_COLS = {"execution_id", "repetition"}
@@ -2091,6 +2123,15 @@ class IOPSRunner(HasLogger):
                 self.logger.debug(f"  [Cache] MISS: Cached result missing required metrics")
                 return False
 
+            if papi_active(self.cfg.benchmark.probes) and not cache_entry_matches(
+                    test, cached_result['metrics'], cached_result['metadata']):
+                self.cache_misses += 1
+                self.logger.debug(
+                    "  [Cache] MISS: Cached result has no PAPI counters for the current "
+                    "probes.papi events"
+                )
+                return False
+
             self.cache_hits += 1
             test.metadata.update(cached_result['metadata'])
             test.metadata['metrics'] = cached_result['metrics']
@@ -2157,6 +2198,15 @@ class IOPSRunner(HasLogger):
         execution_index = probes.execution_index if probes else self.cfg.benchmark.track_executions
         if execution_index:
             self._write_status_file(test)
+
+        # Register PAPI metric names (executed and cached tests alike)
+        if papi_active(self.cfg.benchmark.probes):
+            papi_names = [
+                k for k, v in (test.metadata.get("metrics") or {}).items()
+                if k.startswith("papi_") and v is not None
+            ]
+            if papi_names:
+                self._register_papi_metrics(papi_names)
 
         # Log test summary
         status = test.metadata.get("__executor_status", "UNKNOWN")

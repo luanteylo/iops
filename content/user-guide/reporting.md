@@ -97,6 +97,10 @@ Embeds per-execution images into the HTML report as a thumbnail grid grouped by 
 
 Renders a table of captured software and library versions per execution. When a component reports more than one distinct version across executions, a prominent drift warning is shown, with outlier cells highlighted. This warning is the cache-mixing detector: it catches studies that mix freshly executed results with older cached results produced by a different software version. The section appears automatically when `benchmark.probes.versions` is configured and at least one `__iops_versions.json` file is present. See [Software Version Capture Probe](#software-version-capture-probe) for configuration.
 
+### Hardware Counters
+
+A table of the min, mean and max of every `papi_*` metric across executions. It appears when the [PAPI probe](../papi-probe) collected metrics; disable it with `reporting.sections.hardware_counters: false`.
+
 ### Test Summary
 
 Displays execution statistics and parameter space information: total execution time, number of tests executed, cache hit rate (if caching enabled), core-hours consumed (if budget tracking enabled), success/failure counts, and parameter space coverage.
@@ -179,6 +183,7 @@ reporting:
     custom_plots: true           # User-defined plots
     gallery: true                # Per-execution image gallery (auto-enabled when images exist)
     versions: true               # Software versions table (auto-enabled when probe data exists)
+    hardware_counters: true      # PAPI hardware counters table (shown when papi_* metrics exist)
 ```
 
 ---

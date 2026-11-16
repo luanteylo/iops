@@ -120,6 +120,7 @@ def serialize_reporting_config(reporting: "ReportingConfig") -> Optional[Dict[st
             "custom_plots": reporting.sections.custom_plots,
             "gallery": reporting.sections.gallery,
             "versions": reporting.sections.versions,
+            "hardware_counters": reporting.sections.hardware_counters,
         },
         "best_results": {
             "top_n": reporting.best_results.top_n,

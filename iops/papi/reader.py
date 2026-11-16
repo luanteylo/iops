@@ -10,8 +10,10 @@ from iops.papi.naming import metric_name, sanitize_name
 
 HL_SUBDIR = "papi_hl_output"
 RANK_GLOB = "rank_*.json"
+COUNTS_CSV = "__iops_papi_counts.csv"
 RANKS_REPORTED_METRIC = "papi_ranks_reported"
 STRUCTURAL_KEYS = frozenset({"name", "parent_region_id"})
+_MAX_LISTED_REGIONS = 10
 
 
 @dataclass
@@ -109,8 +111,10 @@ def collect_papi(
     Returns None when no rank file exists. Event values are combined over the
     ranks that report them with ``aggregate`` (sum, mean, max or min); instance
     counts always use max. ``papi_ranks_reported`` counts the valid rank files.
-    Metric names are checked once, after sanitizing: when two sources map to
-    the same name the first wins and a warning names both.
+    ``regions`` is compared on sanitized names, and each configured region no
+    rank reported gets one warning. Metric names are checked once, after
+    sanitizing: when two sources map to the same name the first wins and a
+    warning names both.
     """
     reduce_values = _REDUCERS[aggregate]
     out_dir = Path(papi_dir) / HL_SUBDIR
@@ -149,8 +153,11 @@ def collect_papi(
         sources[name] = source
         metrics[name] = value
 
-    for region in sorted(set(values) | set(counts)):
-        if regions is not None and region not in regions:
+    seen = sorted(set(values) | set(counts))
+    # `regions` is matched on sanitized names, like objective_metric validation.
+    wanted = None if regions is None else {sanitize_name(r) for r in regions}
+    for region in seen:
+        if wanted is not None and sanitize_name(region) not in wanted:
             continue
         # The instance count goes first so an event named "count" cannot take it.
         add(f"papi_{sanitize_name(region)}_count", f"instance count of region {region!r}",
@@ -164,6 +171,18 @@ def collect_papi(
             f"PAPI: {loser} maps to metric names already in use, dropped: "
             + ", ".join(items)
         )
+
+    if regions is not None:
+        reported = {sanitize_name(r) for r in seen}
+        shown = ", ".join(repr(r) for r in seen[:_MAX_LISTED_REGIONS])
+        if len(seen) > _MAX_LISTED_REGIONS:
+            shown += f", ... ({len(seen)} in total)"
+        for region in regions:
+            if sanitize_name(region) not in reported:
+                logger.warning(
+                    f"PAPI: region {region!r} from probes.papi.regions was not reported "
+                    f"by any rank; regions seen: {shown or 'none'}"
+                )
 
     metrics[RANKS_REPORTED_METRIC] = len(ranks)
     return PapiCollection(

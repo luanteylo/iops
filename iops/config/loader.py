@@ -16,7 +16,7 @@ from jinja2 import Environment, StrictUndefined, TemplateSyntaxError
 from jinja2.exceptions import UndefinedError
 
 from iops.deps import install_hint, is_available
-from iops.papi.config import papi_active, parse_papi_config
+from iops.papi.config import papi_active, papi_section_present, parse_papi_config
 
 _log = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ ALLOWED_THEME_KEYS = {"style", "colors", "font_family"}
 ALLOWED_SECTIONS_KEYS = {
     "test_summary", "best_results", "variable_impact", "parallel_coordinates",
     "bayesian_evolution", "bayesian_parameter_evolution", "resource_sampling", "custom_plots",
-    "gallery", "versions",
+    "gallery", "versions", "hardware_counters",
 }
 ALLOWED_GALLERY_KEYS = {
     "enabled", "folder", "sources", "pattern", "max_width", "caption_vars", "title",
@@ -2041,6 +2041,7 @@ def _parse_reporting_config(data: Dict[str, Any]) -> ReportingConfig:
             custom_plots=sections_data.get("custom_plots", True),
             gallery=sections_data.get("gallery", True),
             versions=sections_data.get("versions", True),
+            hardware_counters=sections_data.get("hardware_counters", True),
         )
 
     # Parse best_results config (optional)
@@ -2564,10 +2565,11 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
                 f"Reserved names: {sorted(_RESERVED_TEMPLATE_VARS)}"
             )
 
-    if "papi" in cfg.vars and papi_active(cfg.benchmark.probes):
+    if "papi" in cfg.vars and papi_section_present(cfg.benchmark.probes):
+        # {{ papi.env }} exists whenever the section is present, enabled or not.
         raise ConfigValidationError(
             "var 'papi' conflicts with the {{ papi.env }} template variable provided by "
-            "benchmark.probes.papi. Rename the variable or disable the probe."
+            "benchmark.probes.papi. Rename the variable or remove the probes.papi section."
         )
 
     valid_var_types = ("int", "float", "str", "bool", "list")

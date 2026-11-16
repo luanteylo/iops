@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Union
 
 from iops.config.models import PapiProbeConfig
 
 PAPI_DIRNAME = "__iops_papi"
 
 
-def build_papi_env(cfg: PapiProbeConfig, execution_dir: Path, events: List[str]) -> Dict[str, str]:
+def build_papi_env(
+    cfg: PapiProbeConfig, execution_dir: Union[str, Path], events: List[str]
+) -> Dict[str, str]:
     """Ordered env: PAPI_EVENTS, PAPI_OUTPUT_DIRECTORY, PAPI_HL_VERBOSE, then cfg.env."""
     env: Dict[str, str] = {
         "PAPI_EVENTS": ",".join(events),

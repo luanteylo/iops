@@ -21,7 +21,7 @@ from iops.config.models import (
     ConfigValidationError,
     PapiProbeConfig,
 )
-from iops.papi.config import papi_active
+from iops.papi.config import papi_section_present
 from iops.execution.constraints import (
     filter_execution_matrix,
     classify_constraints,
@@ -374,7 +374,7 @@ class ExecutionInstance:
 
     output_exclude: List[str] = field(default_factory=list)
 
-    # PAPI probe config (None unless benchmark.probes.papi is present and enabled)
+    # PAPI probe config (None unless benchmark.probes.papi is present, enabled or not)
     papi_config: Optional[PapiProbeConfig] = None
 
    
@@ -449,6 +449,19 @@ class ExecutionInstance:
 
         return all_vars
 
+    def _render_context_without_papi(self) -> Dict[str, Any]:
+        """Render context minus ``papi`` (used to render PAPI events without recursion)."""
+        ctx0 = self._base_context_for_vars()
+        all_vars = self._compute_all_vars()
+
+        ctx: Dict[str, Any] = {
+            **ctx0,
+            **all_vars,
+        }
+        ctx["vars"] = all_vars
+        ctx["os_env"] = dict(os.environ)
+        return ctx
+
     def _render_context(self) -> Dict[str, Any]:
         """
         Build the full context used for all Jinja rendering.
@@ -466,31 +479,47 @@ class ExecutionInstance:
         - repetition (from metadata or instance field)
         - os_env: system environment variables ({{ os_env.PATH }}, etc.)
         """
-        ctx0 = self._base_context_for_vars()
-        all_vars = self._compute_all_vars()
-
-        ctx: Dict[str, Any] = {
-            **ctx0,
-            **all_vars,
-        }
-        ctx["vars"] = all_vars
-        ctx["os_env"] = dict(os.environ)
-        if self.papi_config is not None and self.papi_config.enabled:
-            from iops.papi.env import render_inline_env
-            ctx["papi"] = {"env": render_inline_env(self.papi_env())}
+        ctx = self._render_context_without_papi()
+        if self.papi_config is not None:
+            # {{ papi.env }} is defined whenever a papi section exists. `enabled`
+            # is read here, at render time: pre-flight may disable the probe on
+            # the shared config after the instances were built.
+            if self.papi_config.enabled:
+                from iops.papi.env import render_inline_env
+                ctx["papi"] = {"env": render_inline_env(self.papi_env())}
+            else:
+                ctx["papi"] = {"env": ""}
 
         return ctx
 
     def papi_events(self) -> List[str]:
-        """Events for the PAPI probe (Task 9 adds template rendering)."""
-        return list(self.papi_config.events) if self.papi_config else []
+        """Events for the PAPI probe, each rendered as a Jinja template for this test."""
+        if not self.papi_config:
+            return []
+        ctx = self._render_context_without_papi()
+        events = [_render_template(e, ctx).strip() for e in self.papi_config.events]
+        for raw, ev in zip(self.papi_config.events, events):
+            if not ev:
+                raise ConfigValidationError(
+                    f"PAPI event '{raw}' rendered to an empty string; "
+                    "each event must render to a single event name"
+                )
+            if "," in ev:
+                raise ConfigValidationError(
+                    f"PAPI event '{raw}' rendered to '{ev}', which contains a comma; "
+                    "each event must render to a single event name"
+                )
+        return events
 
     def papi_env(self) -> Dict[str, str]:
         """Environment exported for the PAPI probe, or {} when it is not active."""
         if self.papi_config is None or not self.papi_config.enabled:
             return {}
         from iops.papi.env import build_papi_env
-        return build_papi_env(self.papi_config, Path(self.execution_dir), self.papi_events())
+        # execution_dir is still None while folders are created upfront; render
+        # it the way {{ execution_dir }} renders then ("None").
+        exec_dir = self.execution_dir if self.execution_dir is not None else str(self.execution_dir)
+        return build_papi_env(self.papi_config, exec_dir, self.papi_events())
 
     # ---------- Exposed vars property (read-only union) ---------- #
 
@@ -1024,7 +1053,7 @@ def create_execution_instance(
         output_exclude=output_exclude,
         papi_config=(
             cfg.benchmark.probes.papi
-            if papi_active(cfg.benchmark.probes) else None
+            if papi_section_present(cfg.benchmark.probes) else None
         ),
     )
 

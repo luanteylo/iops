@@ -97,6 +97,21 @@ class TestPapiConfig:
         cfg = _load(sample_config_dict, tmp_path, {"events": ["A"], "env": {"A": 1}})
         assert cfg.benchmark.probes.papi.env == {"A": "1"}
 
+    @pytest.mark.parametrize("name", ["A B", "KOKKOS-TOOLS-LIBS", "X;cmd", "1ABC", ""])
+    def test_papi_env_invalid_name_rejected(self, sample_config_dict, tmp_path, name):
+        with pytest.raises(ConfigValidationError, match="env") as exc:
+            _load(sample_config_dict, tmp_path, {"events": ["A"], "env": {name: "x"}})
+        assert repr(name) in str(exc.value)
+
+    def test_papi_env_null_value_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="MY_VAR"):
+            _load(sample_config_dict, tmp_path, {"events": ["A"], "env": {"MY_VAR": None}})
+
+    def test_papi_env_bool_values_lowercase(self, sample_config_dict, tmp_path):
+        cfg = _load(sample_config_dict, tmp_path,
+                    {"events": ["A"], "env": {"T": True, "F": False, "_X1": 1.5}})
+        assert cfg.benchmark.probes.papi.env == {"T": "true", "F": "false", "_X1": "1.5"}
+
     def test_papi_env_ignored_vars_warn(self, sample_config_dict, tmp_path, caplog):
         env = {"PAPI_EVENTS": "X", "PAPI_OUTPUT_DIRECTORY": "/tmp/x", "KOKKOS_TOOLS_LIBS": "lib.so"}
         with caplog.at_level(logging.WARNING):
@@ -205,6 +220,25 @@ class TestPapiReader:
         res = collect_papi(tmp_path, ["TimeLoop"], "sum", _LOG)
         assert "papi_timeloop_tot_cyc" in res.metrics
         assert not any(k.startswith("papi_init_") for k in res.metrics)
+
+    def test_regions_filter_matches_sanitized_names(self, tmp_path, caplog):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {"PAPI_TOT_CYC": "1"}),
+                                     ("init", {"PAPI_TOT_CYC": "2"})]})
+        with caplog.at_level(logging.WARNING, logger=_LOG.name):
+            res = collect_papi(tmp_path, ["timeloop"], "sum", _LOG)
+        assert res.metrics["papi_timeloop_tot_cyc"] == 1
+        assert not any(k.startswith("papi_init_") for k in res.metrics)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_unmatched_region_warns_once(self, tmp_path, caplog):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {"PAPI_TOT_CYC": "1"})]})
+        write_rank(tmp_path, 1, {0: [("TimeLoop", {"PAPI_TOT_CYC": "1"})]})
+        with caplog.at_level(logging.WARNING, logger=_LOG.name):
+            res = collect_papi(tmp_path, ["TimeLoop", "nope"], "sum", _LOG)
+        assert "papi_timeloop_tot_cyc" in res.metrics
+        warns = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warns) == 1
+        assert "'nope'" in warns[0] and "TimeLoop" in warns[0]
 
     def test_non_numeric_value_skipped(self, tmp_path):
         write_rank(tmp_path, 0, {0: [("R", {"PAPI_TOT_CYC": "3", "x": "n/a"})]})
@@ -451,6 +485,41 @@ class TestPapiInjection:
         with pytest.raises(ConfigValidationError, match="papi"):
             _load(sample_config_dict, tmp_path, papi=PAPI_BLOCK)
 
+    def test_var_named_papi_rejected_when_probe_disabled(self, sample_config_dict, tmp_path):
+        sample_config_dict["vars"]["papi"] = {"type": "int", "sweep": {"mode": "list", "values": [1, 2]}}
+        with pytest.raises(ConfigValidationError, match="papi"):
+            _load(sample_config_dict, tmp_path, papi={**PAPI_BLOCK, "enabled": False})
+
+    def test_disabled_probe_papi_env_is_empty(self, sample_config_dict, tmp_path):
+        from iops.execution.matrix import build_execution_matrix
+        cfg = _load(sample_config_dict, tmp_path, papi={**PAPI_BLOCK, "enabled": False})
+        kept, _ = build_execution_matrix(cfg)
+        inst = kept[0]
+        inst.execution_dir = tmp_path / "exec_0001"
+        inst.command_template = "{{ papi.env }} cmd"
+        assert inst.command.strip() == "cmd"
+
+    def test_papi_env_follows_enabled_at_render_time(self, sample_config_dict, tmp_path):
+        # Pre-flight disables the probe on the shared config object after load.
+        from iops.execution.matrix import build_execution_matrix
+        cfg = _load(sample_config_dict, tmp_path, papi=PAPI_BLOCK)
+        kept, _ = build_execution_matrix(cfg)
+        inst = kept[0]
+        inst.execution_dir = tmp_path / "exec_0001"
+        inst.command_template = "{{ papi.env }} cmd"
+        assert "PAPI_EVENTS=" in inst.command
+        cfg.benchmark.probes.papi.enabled = False
+        assert inst.command.strip() == "cmd"
+
+    def test_papi_env_without_execution_dir(self, sample_config_dict, tmp_path):
+        from iops.execution.matrix import build_execution_matrix
+        cfg = _load(sample_config_dict, tmp_path, papi=PAPI_BLOCK)
+        kept, _ = build_execution_matrix(cfg)
+        inst = kept[0]
+        inst.execution_dir = None
+        inst.command_template = "{{ execution_dir }} {{ papi.env }} cmd"
+        assert "PAPI_OUTPUT_DIRECTORY=None/__iops_papi" in inst.command
+
     def test_var_named_papi_loads_without_probe(self, sample_config_dict, tmp_path):
         sample_config_dict["vars"]["papi"] = {"type": "int", "sweep": {"mode": "list", "values": [1, 2]}}
         assert "papi" in _load(sample_config_dict, tmp_path).vars
@@ -472,6 +541,7 @@ def _coll_test(tmp_path, status="SUCCEEDED"):
     return SimpleNamespace(
         execution_dir=exec_dir,
         metadata={"__executor_status": status, "metrics": {"bw": 1.5}},
+        papi_events=lambda: ["PAPI_TOT_CYC"],
     )
 
 
@@ -496,6 +566,19 @@ class TestPapiCollection:
         assert m["bw"] == 1.5
         assert test.metadata["__papi"]["ranks_reported"] == 2
         assert test.metadata["__papi"]["skipped_files"] == []
+        assert test.metadata["__papi"]["events"] == ["PAPI_TOT_CYC"]
+
+    def test_cache_entry_matches(self):
+        from iops.papi.collect import cache_entry_matches
+        test = SimpleNamespace(papi_events=lambda: ["PAPI_TOT_CYC"])
+        good_m = {"papi_timeloop_tot_cyc": 1, "papi_ranks_reported": 2}
+        good_md = {"__papi": {"events": ["PAPI_TOT_CYC"]}}
+        assert cache_entry_matches(test, good_m, good_md) is True
+        assert cache_entry_matches(test, good_m, {"__papi": {"events": ["PAPI_TOT_INS"]}}) is False
+        assert cache_entry_matches(test, good_m, {"__papi": {"ranks_reported": 2}}) is False
+        assert cache_entry_matches(test, good_m, {}) is False
+        assert cache_entry_matches(test, {"bw": 1}, good_md) is False
+        assert cache_entry_matches(test, None, None) is False
 
     def test_no_output_warns_and_adds_nothing(self, tmp_path, caplog):
         test = _coll_test(tmp_path)
@@ -555,9 +638,14 @@ RANKS, ITERS = 2, 3
 
 
 class TestPapiEndToEnd:
-    def _run(self, tmp_path, mode_args="", bayesian=False, env=None):
+    def _run(self, tmp_path, mode_args="", bayesian=False, env=None,
+             events=("PAPI_TOT_CYC", "PAPI_TOT_INS"), papi_extra=None, bench_extra=None,
+             command=None, use_cache=False, dry=False, preflight=False, results="results"):
         workdir = tmp_path / "workdir"
-        workdir.mkdir()
+        workdir.mkdir(exist_ok=True)
+        papi = None if events is None else {
+            "events": list(events), "env": env or {}, **(papi_extra or {}),
+        }
         cfg = {
             "benchmark": {
                 "name": "papi e2e",
@@ -566,21 +654,20 @@ class TestPapiEndToEnd:
                 "repetitions": 1,
                 "random_seed": 42,
                 "cache_file": str(tmp_path / "cache.db"),
-                "probes": {"papi": {
-                    "events": ["PAPI_TOT_CYC", "PAPI_TOT_INS"],
-                    "env": env or {},
-                }},
+                **({"probes": {"papi": papi}} if papi is not None else {}),
+                **(bench_extra or {}),
             },
             "vars": {"size": {"type": "int",
                               "sweep": {"mode": "list", "values": [1, 2]}}},
-            "command": {"template": (
+            "command": {"template": command or (
                 f"{sys.executable} {FAKE_APP} --ranks {RANKS} --iters {ITERS} "
                 f"--value {{{{ size }}}} {mode_args}")},
             "scripts": [{
                 "name": "app",
                 "script_template": "#!/bin/bash\n{{ command.template }}\n",
             }],
-            "output": {"sink": {"type": "csv", "path": str(workdir / "results.csv")}},
+            "output": {"sink": {"type": "csv",
+                                "path": str(workdir / f"{results}.csv")}},
         }
         if bayesian:
             cfg["benchmark"]["search_method"] = "bayesian"
@@ -593,14 +680,23 @@ class TestPapiEndToEnd:
         config_file = tmp_path / "e2e.yaml"
         config_file.write_text(yaml.dump(cfg))
         config = load_config(config_file)
+        if preflight:
+            from iops.papi.preflight import check_papi_compatibility
+            check_papi_compatibility(config, logging.getLogger("papi_e2e"))
         base = Path(config.benchmark.workdir).parent
         args = Mock()
-        args.use_cache = False
+        args.use_cache = use_cache
         args.cache_only = False
         args.log_level = "INFO"
         args.max_core_hours = None
-        IOPSRunner(config, args).run()
-        with open(base / "results.csv") as f:
+        args.config_file = None
+        self.config = config
+        self.runner = IOPSRunner(config, args)
+        if dry:
+            self.runner.run_dry()
+            return []
+        self.runner.run()
+        with open(base / f"{results}.csv") as f:
             return list(csv.DictReader(f))
 
     def test_metrics_in_results_csv(self, tmp_path):
@@ -636,6 +732,73 @@ class TestPapiEndToEnd:
             for region in ("timeloop", "solve"):
                 assert float(row[f"metrics.papi_{region}_tot_cyc"]) == expected
                 assert float(row[f"metrics.papi_{region}_count"]) == ITERS
+
+    # -- C1: create_folders_upfront renders templates before execution_dir is set --
+
+    def test_create_folders_upfront_collects_metrics(self, tmp_path):
+        rows = self._run(tmp_path, bench_extra={"create_folders_upfront": True})
+        assert len(rows) == 2
+        for row in rows:
+            v = int(row["vars.size"])
+            assert float(row["metrics.papi_timeloop_tot_cyc"]) == v * ITERS * RANKS
+
+    def test_create_folders_upfront_dry_run(self, tmp_path):
+        self._run(tmp_path, bench_extra={"create_folders_upfront": True}, dry=True)
+
+    # -- C2: {{ papi.env }} stays defined when the probe is disabled --
+
+    def test_disabled_probe_papi_env_renders_empty(self, tmp_path):
+        rows = self._run(
+            tmp_path, papi_extra={"enabled": False},
+            command="{{ papi.env }} echo ok > {{ execution_dir }}/ok.txt")
+        assert len(rows) == 2
+        assert not any(k.startswith("metrics.papi_") for k in rows[0])
+        run_dir = Path(self.config.benchmark.workdir)
+        assert len(list(run_dir.rglob("ok.txt"))) == 2
+        assert not list(run_dir.rglob("__iops_runtime_papi.sh"))
+
+    def test_local_preflight_disable_keeps_papi_env(self, tmp_path, monkeypatch):
+        import os
+        path = os.pathsep.join(
+            d for d in os.environ["PATH"].split(os.pathsep)
+            if d and not (Path(d) / "papi_avail").exists()
+        )
+        monkeypatch.setenv("PATH", path)
+        rows = self._run(
+            tmp_path, preflight=True,
+            command="{{ papi.env }} echo ok > {{ execution_dir }}/ok.txt")
+        assert self.config.benchmark.probes.papi.enabled is False
+        assert len(rows) == 2
+        assert len(list(Path(self.config.benchmark.workdir).rglob("ok.txt"))) == 2
+
+    # -- I1: cache entries must carry counters for the current events --
+
+    def test_cache_rerun_with_other_events_reexecutes(self, tmp_path):
+        self._run(tmp_path, events=["PAPI_TOT_CYC"], results="r1")
+        rows = self._run(tmp_path, events=["PAPI_TOT_INS"], use_cache=True, results="r2")
+        assert self.runner.cache_hits == 0
+        for row in rows:
+            v = int(row["vars.size"])
+            assert float(row["metrics.papi_timeloop_tot_ins"]) == v * ITERS * RANKS
+
+    def test_cache_rerun_with_same_events_is_hit(self, tmp_path):
+        self._run(tmp_path, events=["PAPI_TOT_CYC"], results="r1")
+        rows = self._run(tmp_path, events=["PAPI_TOT_CYC"], use_cache=True, results="r2")
+        assert self.runner.cache_hits == 2
+        assert all(row["metrics.papi_timeloop_tot_cyc"] != "" for row in rows)
+
+    def test_cache_without_papi_then_probe_enabled_reexecutes(self, tmp_path):
+        self._run(tmp_path, papi_extra={"enabled": False}, results="r1",
+                  command="echo ok > {{ execution_dir }}/ok.txt")
+        rows = self._run(tmp_path, events=["PAPI_TOT_CYC"], use_cache=True, results="r2")
+        assert self.runner.cache_hits == 0
+        assert all(row["metrics.papi_timeloop_tot_cyc"] != "" for row in rows)
+
+    def test_cache_without_probe_unchanged(self, tmp_path):
+        cmd = "echo ok > {{ execution_dir }}/ok.txt"
+        self._run(tmp_path, events=None, command=cmd, results="r1")
+        self._run(tmp_path, events=None, command=cmd, use_cache=True, results="r2")
+        assert self.runner.cache_hits == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -682,6 +845,7 @@ def _slurm_test(tmp_path):
     test.execution_dir = exec_dir
     test.post_script_file = None
     test.metadata = {"__jobid": "12345"}
+    test.papi_events = lambda: ["PAPI_TOT_CYC"]
     metric = Mock()
     metric.name = "bw"
     test.parser = Mock()
@@ -813,6 +977,7 @@ class TestPapiPreflight:
         assert not cfg.benchmark.probes.papi.enabled
         assert len(warns) == 1
         assert "papi_avail" in warns[0].message and "papi_component_avail" in warns[0].message
+        assert "enabled: false" not in warns[0].message
 
     def test_unknown_event_disables_local_single_warning(self, stubs, sample_config_dict,
                                                          tmp_path, caplog):
@@ -864,6 +1029,9 @@ class TestPapiPreflight:
         assert len(warns) == 1
         assert "KOKKOS_TOOLS_LIBS" in warns[0].message
         assert "papi_avail" in warns[0].message
+        msg = warns[0].message
+        assert "already set in the submission environment (/somewhere/else.so)" in msg
+        assert "takes precedence" not in msg
 
     def test_paranoid_3_warns(self, stubs, sample_config_dict, tmp_path, monkeypatch, caplog):
         import iops.papi.preflight as pf
@@ -924,3 +1092,300 @@ class TestPapiPreflight:
         with mock.patch.object(subprocess, "run") as run:
             assert self._run(cfg, caplog) == []
         run.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Task 9: Jinja-templated events
+# ---------------------------------------------------------------------------
+
+class TestPapiTemplatedEvents:
+    def _insts(self, sample_config_dict, tmp_path, events, values):
+        from iops.execution.matrix import build_execution_matrix
+        sample_config_dict["vars"]["ev"] = {
+            "type": "str", "sweep": {"mode": "list", "values": list(values)},
+        }
+        cfg = _load(sample_config_dict, tmp_path, papi={"events": events})
+        kept, _ = build_execution_matrix(cfg)
+        return cfg, kept
+
+    def test_each_test_gets_own_events(self, sample_config_dict, tmp_path):
+        from iops.execution.planner import BasePlanner
+        cfg, kept = self._insts(sample_config_dict, tmp_path, ["{{ ev }}"],
+                                ["PAPI_TOT_INS", "PAPI_TOT_CYC"])
+        planner = BasePlanner.build(cfg)
+        seen = set()
+        for i, inst in enumerate(kept):
+            exec_dir = tmp_path / f"exec_{i}"
+            exec_dir.mkdir()
+            inst.execution_dir = exec_dir
+            planner._inject_iops_scripts(SHEBANG_SCRIPT, exec_dir, inst)
+            env = _source_env(exec_dir / "__iops_runtime_papi.sh")
+            assert env["PAPI_EVENTS"] == inst.vars["ev"]
+            inst.command_template = "{{ papi.env }} ./app"
+            assert f"PAPI_EVENTS={inst.vars['ev']}" in inst.command
+            seen.add(env["PAPI_EVENTS"])
+        assert seen == {"PAPI_TOT_INS", "PAPI_TOT_CYC"}
+
+    def test_rendered_event_with_comma_raises(self, sample_config_dict, tmp_path):
+        from iops.execution.planner import BasePlanner
+        cfg, kept = self._insts(sample_config_dict, tmp_path, ["{{ ev }}"],
+                                ["PAPI_TOT_INS,PAPI_TOT_CYC"])
+        inst = kept[0]
+        exec_dir = tmp_path / "exec_0"
+        exec_dir.mkdir()
+        inst.execution_dir = exec_dir
+        planner = BasePlanner.build(cfg)
+        with pytest.raises(ConfigValidationError, match="PAPI_TOT_INS,PAPI_TOT_CYC"):
+            planner._inject_iops_scripts(SHEBANG_SCRIPT, exec_dir, inst)
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_rendered_empty_event_raises(self, sample_config_dict, tmp_path, value):
+        from iops.execution.planner import BasePlanner
+        cfg, kept = self._insts(sample_config_dict, tmp_path, ["PAPI_TOT_INS", "{{ ev }}"],
+                                [value])
+        inst = kept[0]
+        exec_dir = tmp_path / "exec_0"
+        exec_dir.mkdir()
+        inst.execution_dir = exec_dir
+        planner = BasePlanner.build(cfg)
+        with pytest.raises(ConfigValidationError, match=r"\{\{ ev \}\}.*empty"):
+            planner._inject_iops_scripts(SHEBANG_SCRIPT, exec_dir, inst)
+
+    def test_preflight_makes_no_subprocess_call_for_templated(
+            self, sample_config_dict, tmp_path, monkeypatch):
+        cfg = _load(sample_config_dict, tmp_path, papi={"events": ["{{ ev }}"]})
+        cfg.benchmark.executor = "slurm"
+        import iops.papi.preflight as pf
+        calls = []
+        monkeypatch.setattr(pf.subprocess, "run", lambda *a, **k: calls.append(a))
+        pf.check_papi_compatibility(cfg, logging.getLogger("papi_t9"))
+        assert calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Task 10: raw per-rank CSV
+# --------------------------------------------------------------------------- #
+
+
+class TestPapiCountsCsv:
+    def _rows(self, test):
+        import csv as _csv
+        from iops.papi.reader import COUNTS_CSV
+        with open(test.execution_dir / COUNTS_CSV, newline="") as f:
+            return list(_csv.reader(f))
+
+    def test_rows_per_rank_region_event(self, tmp_path):
+        test = _coll_test(tmp_path)
+        d = test.execution_dir / PAPI_DIRNAME
+        write_rank(d, 0, {0: [("timeloop", {"PAPI_TOT_CYC": 10, "PAPI_TOT_INS": 5})]})
+        write_rank(d, 1, {0: [("timeloop", {"PAPI_TOT_CYC": 20, "PAPI_TOT_INS": 7})]})
+        store_papi_metrics(test, _probes(), logging.getLogger("t"))
+        rows = self._rows(test)
+        assert rows[0] == ["rank", "region", "event", "value"]
+        body = sorted(rows[1:])
+        assert len(body) == 6
+        assert body == sorted([
+            ["0", "timeloop", "PAPI_TOT_CYC", "10"],
+            ["0", "timeloop", "PAPI_TOT_INS", "5"],
+            ["0", "timeloop", "count", "1"],
+            ["1", "timeloop", "PAPI_TOT_CYC", "20"],
+            ["1", "timeloop", "PAPI_TOT_INS", "7"],
+            ["1", "timeloop", "count", "1"],
+        ])
+
+    def test_filtered_region_still_in_csv(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        test = _coll_test(tmp_path)
+        d = test.execution_dir / PAPI_DIRNAME
+        write_rank(d, 0, {0: [("timeloop", {"PAPI_TOT_CYC": 1}), ("io", {"PAPI_TOT_CYC": 2})]})
+        probes = SimpleNamespace(
+            papi=PapiProbeConfig(events=["PAPI_TOT_CYC"], regions=["timeloop"])
+        )
+        store_papi_metrics(test, probes, logging.getLogger("t"))
+        assert "papi_io_tot_cyc" not in test.metadata["metrics"]
+        assert {r[1] for r in self._rows(test)[1:]} == {"timeloop", "io"}
+
+    def test_no_output_no_csv(self, tmp_path):
+        from iops.papi.reader import COUNTS_CSV
+        test = _coll_test(tmp_path)
+        store_papi_metrics(test, _probes(), logging.getLogger("t"))
+        assert not (test.execution_dir / COUNTS_CSV).exists()
+
+    def test_csv_failure_warns_once_and_keeps_metrics(self, tmp_path, caplog, monkeypatch):
+        test = _coll_test(tmp_path)
+        _write_two_ranks(test)
+        import iops.papi.collect as c
+        monkeypatch.setattr(c, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")), raising=False)
+        with caplog.at_level(logging.WARNING, logger="t"):
+            store_papi_metrics(test, _probes(), logging.getLogger("t"))
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert test.metadata["metrics"]["papi_timeloop_tot_cyc"] == 60
+        assert test.metadata["__papi"]["ranks_reported"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# Task 11: run metadata registration and "Hardware Counters" report section
+# --------------------------------------------------------------------------- #
+
+from iops.reporting.report_generator import ReportGenerator
+
+
+class TestPapiReport:
+    def _run(self, tmp_path, parallel=1, papi=True, reporting=None,
+             use_cache=False, name="run", parser=True, metric="val"):
+        base = tmp_path / name
+        base.mkdir()
+        workdir = base / "workdir"
+        workdir.mkdir()
+        bench = {
+            "name": "papi report",
+            "workdir": str(workdir),
+            "executor": "local",
+            "repetitions": 1,
+            "random_seed": 42,
+            "parallel": parallel,
+            "cache_file": str(tmp_path / "cache.db"),
+        }
+        if papi:
+            bench["probes"] = {"papi": {"events": ["PAPI_TOT_CYC"]}}
+        cfg = {
+            "benchmark": bench,
+            "vars": {"size": {"type": "int",
+                              "sweep": {"mode": "list", "values": [1, 2, 3]}}},
+            "command": {"template": (
+                f"{sys.executable} {FAKE_APP} --ranks {RANKS} --iters {ITERS} "
+                f"--value {{{{ size }}}}; echo 1 > {{{{ execution_dir }}}}/out.txt")},
+            "scripts": [{
+                "name": "app",
+                "script_template": "#!/bin/bash\n{{ command.template }}\n",
+                **({"parser": {
+                    "file": "{{ execution_dir }}/out.txt",
+                    "metrics": [{"name": metric}],
+                    "parser_script": (
+                        "def parse(file_path):\n"
+                        f"    return {{'{metric}': 1.0}}\n"),
+                }} if parser else {}),
+            }],
+            "output": {"sink": {"type": "csv", "path": str(workdir / "results.csv")}},
+        }
+        if reporting:
+            cfg["reporting"] = reporting
+        config_file = tmp_path / f"{name}.yaml"
+        config_file.write_text(yaml.dump(cfg))
+        config = load_config(config_file)
+        args = Mock()
+        args.use_cache = use_cache
+        args.config_file = None
+        args.cache_only = False
+        args.log_level = "INFO"
+        args.max_core_hours = None
+        IOPSRunner(config, args).run()
+        return Path(config.benchmark.workdir)
+
+    def _metrics(self, run_dir):
+        with open(run_dir / "__iops_run_metadata.json") as f:
+            return _json.load(f)["metrics"]
+
+    def _report(self, run_dir):
+        gen = ReportGenerator(workdir=run_dir)
+        gen.load_metadata()
+        gen.load_results()
+        path = gen.generate_report()
+        return gen, path.read_text()
+
+    @pytest.mark.parametrize("parallel", [1, 2])
+    def test_metrics_registered_once(self, tmp_path, parallel):
+        run_dir = self._run(tmp_path, parallel=parallel)
+        names = [m["name"] for m in self._metrics(run_dir)]
+        entry = {"name": "papi_timeloop_tot_cyc", "script": "__iops_papi"}
+        assert self._metrics(run_dir).count(entry) == 1
+        assert len(names) == len(set(names))
+
+    def test_metrics_registered_for_cached_tests(self, tmp_path):
+        self._run(tmp_path, name="first")
+        run_dir = self._run(tmp_path, name="second", use_cache=True)
+        entry = {"name": "papi_timeloop_tot_cyc", "script": "__iops_papi"}
+        assert self._metrics(run_dir).count(entry) == 1
+
+    def test_hardware_counters_section(self, tmp_path):
+        run_dir = self._run(tmp_path)
+        gen, html = self._report(run_dir)
+        assert "<h2>Hardware Counters</h2>" in html
+        assert "papi_timeloop_tot_cyc" in html
+        assert "papi_ranks_reported" in html
+        assert not any(m.startswith("papi_") for m in gen._get_metrics())
+
+    def test_section_disabled(self, tmp_path):
+        run_dir = self._run(
+            tmp_path, reporting={"sections": {"hardware_counters": False}})
+        _, html = self._report(run_dir)
+        assert "Hardware Counters" not in html
+
+    def test_run_without_papi_has_no_section(self, tmp_path):
+        run_dir = self._run(tmp_path, papi=False)
+        gen, html = self._report(run_dir)
+        assert "Hardware Counters" not in html
+        assert gen._get_metrics() == ["val"]
+        assert not any(m["script"] == "__iops_papi" for m in self._metrics(run_dir))
+
+    def test_custom_plot_on_papi_metric(self, tmp_path):
+        run_dir = self._run(tmp_path, reporting={
+          "sections": {"hardware_counters": False},
+          "metrics": {
+            "papi_timeloop_tot_cyc": {"plots": [
+                {"type": "line", "x_var": "size"}]},
+        }})
+        _, html = self._report(run_dir)
+        assert "<h3>papi_timeloop_tot_cyc</h3>" in html
+        assert "papi_timeloop_tot_cyc vs size" in html
+        assert "Hardware Counters" not in html
+
+    def test_report_for_parser_less_papi_run(self, tmp_path):
+        run_dir = self._run(tmp_path, parser=False)
+        gen, html = self._report(run_dir)
+        assert "<h2>Hardware Counters</h2>" in html
+        assert "papi_timeloop_tot_cyc" in html
+        # Fallback: objective (none here) + per-region real time (the fake app
+        # writes none) + papi_ranks_reported; every counter stays in the section.
+        assert gen._get_metrics() == ["papi_ranks_reported"]
+
+    def _gen(self, tmp_path, papi_names, objective=None, parser=()):
+        gen = ReportGenerator(workdir=tmp_path)
+        gen.metadata = {
+            "benchmark": {"bayesian_config": (
+                {"objective_metric": objective} if objective else None)},
+            "metrics": [{"name": n, "script": "app"} for n in parser]
+                       + [{"name": n, "script": "__iops_papi"} for n in papi_names],
+        }
+        return gen
+
+    def test_parser_less_fallback_selection(self, tmp_path):
+        names = ["papi_a_tot_cyc", "papi_a_real_time_nsec", "papi_b_tot_ins",
+                 "papi_ranks_reported", "papi_b_real_time_nsec", "papi_a_count"]
+        assert self._gen(tmp_path, names)._get_metrics() == [
+            "papi_a_real_time_nsec", "papi_ranks_reported", "papi_b_real_time_nsec"]
+        assert self._gen(tmp_path, names, objective="papi_b_tot_ins")._get_metrics() == [
+            "papi_b_tot_ins", "papi_a_real_time_nsec", "papi_ranks_reported",
+            "papi_b_real_time_nsec"]
+        # objective that is also a real-time metric is listed once
+        assert self._gen(tmp_path, names,
+                         objective="papi_b_real_time_nsec")._get_metrics() == [
+            "papi_b_real_time_nsec", "papi_a_real_time_nsec", "papi_ranks_reported"]
+        # objective not registered as a papi metric is ignored
+        assert self._gen(tmp_path, names, objective="bw")._get_metrics() == [
+            "papi_a_real_time_nsec", "papi_ranks_reported", "papi_b_real_time_nsec"]
+
+    def test_parser_less_fallback_empty_selection_uses_all(self, tmp_path):
+        names = ["papi_a_tot_cyc", "papi_a_count"]
+        assert self._gen(tmp_path, names)._get_metrics() == names
+
+    def test_parser_metrics_win_over_fallback(self, tmp_path):
+        gen = self._gen(tmp_path, ["papi_ranks_reported"], parser=["bw"])
+        assert gen._get_metrics() == ["bw"]
+
+    def test_parser_metric_named_papi_without_probe(self, tmp_path):
+        run_dir = self._run(tmp_path, papi=False, metric="papi_x")
+        assert not any(m["script"] == "__iops_papi" for m in self._metrics(run_dir))
+        gen, html = self._report(run_dir)
+        assert "Hardware Counters" not in html
+        assert gen._get_metrics() == ["papi_x"]

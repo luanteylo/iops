@@ -329,6 +329,30 @@ _iops_capture_versions
 
 Constants and functions for the version probe are listed in [Source Code References](#source-code-references) below.
 
+## PAPI Probe
+
+The opt-in PAPI probe (`benchmark.probes.papi`, user documentation in [PAPI Hardware Counters](/iops/user-guide/papi-probe/)) is deliberately simpler than the samplers and the system snapshot. It is a script that only exports variables and a reader that runs after the test.
+
+### Stages it touches
+
+| Stage | Code | What happens |
+|-------|------|--------------|
+| Config load | `iops/papi/config.py`, `iops/config/loader.py` | Parses and validates `probes.papi`; ignores `PAPI_EVENTS` and `PAPI_OUTPUT_DIRECTORY` in `env` with a warning; rejects a var named `papi`; accepts `papi_*` as a Bayesian `objective_metric` |
+| Pre-flight | `iops/papi/preflight.py` | Checks PAPI tools, events, the connector path and `perf_event_paranoid`; disables the probe only for `executor: local` |
+| Matrix | `iops/execution/matrix.py` | `ExecutionInstance.papi_events()` renders events per test, `papi_env()` builds the environment, `{{ papi.env }}` is added to the render context |
+| Script injection | `iops/execution/planner.py` | Writes `__iops_runtime_papi.sh` and sources it right after the shebang and `#SBATCH` lines |
+| Collection | `iops/papi/collect.py`, `iops/papi/reader.py`, `iops/execution/executors.py` | After a SUCCEEDED test, reads `<execution_dir>/__iops_papi/papi_hl_output/rank_*.json`, merges metrics into `test.metadata["metrics"]`, writes `__iops_papi_counts.csv` |
+| Registration | `iops/execution/runner.py` (`_register_papi_metrics`) | Adds metric names to `__iops_run_metadata.json` with the sentinel script `__iops_papi` |
+| Report | `iops/reporting/report_generator.py` | "Hardware Counters" section; PAPI metrics become the benchmark metrics of a parser-less run |
+
+### Why it skips the launcher, exit handler and aggregation
+
+- **No launcher (`_iops_launch_on_nodes`)**: the probe starts no background process. The PAPI library inside the application does the measuring, so there is nothing to start on each node.
+- **No exit handler (`_iops_register_exit`)**: there is nothing to stop or flush. PAPI writes its own files when the application ends.
+- **No end-of-run aggregation (`_aggregate_resource_traces`)**: the samplers produce one trace per node that must be merged into `__iops_resource_summary.csv` at the end. PAPI writes per-rank files into each execution directory, which are read per test as soon as the test succeeds, so a failure in one test cannot affect another and cached tests keep their metrics.
+
+The script is sourced in the same shell as the user command, so it has no `set -e` and no `exit`, and must never end the user's script. The collection step never raises: a failure to read PAPI output is logged as a warning and the test keeps its status.
+
 ---
 
 ## Source Code References
@@ -338,7 +362,8 @@ Constants and functions for the version probe are listed in [Source Code Referen
 | `iops/execution/planner.py` | Exit handler, probe templates, and script injection |
 | `iops/execution/executors.py` | Sysinfo collection after execution |
 | `iops/execution/runner.py` | Stores sysinfo in status file |
-| `iops/reporting/report_generator.py` | Gallery and Software Versions HTML sections |
+| `iops/reporting/report_generator.py` | Gallery, Software Versions and Hardware Counters HTML sections |
+| `iops/papi/` | PAPI probe: config, environment, naming, reader, collection, pre-flight |
 
 ### Key Constants
 

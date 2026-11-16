@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import csv
 from typing import TYPE_CHECKING, Optional
 
 from iops.papi.config import papi_active
 from iops.papi.env import PAPI_DIRNAME
-from iops.papi.reader import collect_papi
+from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi
 
 if TYPE_CHECKING:
     from iops.config.models import ProbesConfig
+
+
+def _write_counts_csv(path, collection) -> None:
+    """Write raw per-rank values (long format, raw names), one row at a time."""
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["rank", "region", "event", "value"])
+        for rd in collection.ranks:
+            for region, events in rd.totals.items():
+                for event, value in events.items():
+                    writer.writerow([rd.rank, region, event, value])
+                writer.writerow([rd.rank, region, "count", rd.counts.get(region, 0)])
 
 
 def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
@@ -35,10 +48,35 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
                 "with the sourced IOPS PAPI script."
             )
             return
+        events = list(test.papi_events())
         test.metadata.setdefault("metrics", {}).update(collection.metrics)
         test.metadata["__papi"] = {
             "ranks_reported": collection.ranks_reported,
             "skipped_files": [str(p) for p in collection.skipped_files],
+            # Rendered events, so a cached entry can be checked against the
+            # current configuration (see cache_entry_matches).
+            "events": events,
         }
     except Exception as e:
         logger.warning(f"  [PAPI] Failed to collect PAPI metrics from {papi_dir}: {e}")
+        return
+
+    csv_path = test.execution_dir / COUNTS_CSV
+    try:
+        _write_counts_csv(csv_path, collection)
+    except Exception as e:
+        logger.warning(f"  [PAPI] Failed to write {csv_path}: {e}")
+
+
+def cache_entry_matches(test, cached_metrics, cached_metadata) -> bool:
+    """True if a cached result holds PAPI counters for ``test``'s current events.
+
+    Used only while the probe is active: an entry cached without the probe, or
+    with other (rendered) events, must not be reused.
+    """
+    papi_meta = (cached_metadata or {}).get("__papi")
+    if not isinstance(papi_meta, dict):
+        return False
+    if papi_meta.get("events") != list(test.papi_events()):
+        return False
+    return RANKS_REPORTED_METRIC in (cached_metrics or {})
