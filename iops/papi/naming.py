@@ -1,6 +1,7 @@
 """Metric-name helpers for the PAPI probe."""
 
 import re
+from typing import Optional
 
 
 def sanitize_name(name: str) -> str:
@@ -15,6 +16,9 @@ def sanitize_event(event: str) -> str:
     return sanitize_name(event)
 
 
-def metric_name(region: str, event: str) -> str:
-    """IOPS metric name for ``event`` measured in ``region``."""
-    return f"papi_{sanitize_name(region)}_{sanitize_event(event)}"
+def metric_name(region: str, event: str, short: Optional[str] = None) -> str:
+    """IOPS metric name for ``event`` measured in ``region``.
+
+    ``short`` (a user-given short event name) replaces the part derived from ``event``.
+    """
+    return f"papi_{sanitize_name(region)}_{short or sanitize_event(event)}"

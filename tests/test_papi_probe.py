@@ -1460,3 +1460,81 @@ class TestPapiShortNamesConfig:
     def test_mapping_event_with_comma_rejected(self, sample_config_dict, tmp_path):
         with pytest.raises(ConfigValidationError, match="comma"):
             _load(sample_config_dict, tmp_path, {"events": {"a": "PAPI_TOT_INS,PAPI_TOT_CYC"}})
+
+
+# ============================================================================ #
+# Short event names: metric names
+# ============================================================================ #
+
+class TestPapiShortNames:
+    def _names_test(self, tmp_path, events):
+        test = _coll_test(tmp_path)
+        test.papi_events = lambda: list(events)
+        return test
+
+    def test_metric_name_with_short(self):
+        assert metric_name("TimeLoop", NVML_ENERGY, "gpu_energy") == "papi_timeloop_gpu_energy"
+        assert metric_name("TimeLoop", "PAPI_TOT_CYC") == "papi_timeloop_tot_cyc"
+
+    def test_reader_applies_short_names(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {NVML_ENERGY: "10", "PAPI_TOT_INS": "5"})]})
+        c = collect_papi(tmp_path, None, "sum", _LOG,
+                         event_names={NVML_ENERGY: "gpu_energy", "PAPI_TOT_INS": "ins"})
+        assert c.metrics["papi_timeloop_gpu_energy"] == 10
+        assert c.metrics["papi_timeloop_ins"] == 5
+        assert c.metrics["papi_timeloop_count"] == 1
+        assert not any("nvml" in k or "tot_ins" in k for k in c.metrics)
+
+    def test_reader_keeps_papi_own_keys(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {"PAPI_TOT_INS": "5", "cycles": "7"})]})
+        c = collect_papi(tmp_path, None, "sum", _LOG, event_names={"PAPI_TOT_INS": "ins"})
+        assert c.metrics["papi_timeloop_cycles"] == 7
+
+    @pytest.mark.parametrize("configured,in_file", [
+        ("x:power=instant", "x:power"),
+        ("x:power", "x:power=instant"),
+    ])
+    def test_short_name_matches_ignoring_qualifier(self, tmp_path, configured, in_file):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {in_file: "40"})]})
+        c = collect_papi(tmp_path, None, "sum", _LOG, event_names={configured: "gpu_power"})
+        assert "papi_timeloop_gpu_power" in c.metrics
+
+    def test_short_name_collision_first_wins(self, tmp_path, caplog):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {"cycles": "7", "PAPI_TOT_INS": "5"})]})
+        with caplog.at_level(logging.WARNING):
+            c = collect_papi(tmp_path, None, "sum", _LOG, event_names={"PAPI_TOT_INS": "cycles"})
+        assert c.metrics["papi_timeloop_cycles"] in (5, 7)
+        assert len([r for r in caplog.records if "already in use" in r.getMessage()]) == 1
+
+    def test_config_without_event_names_uses_derived_names(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        test = self._names_test(tmp_path, ["PAPI_TOT_INS"])
+        write_rank(test.execution_dir / PAPI_DIRNAME, 0, {0: [("TimeLoop", {"PAPI_TOT_INS": "5"})]})
+        store_papi_metrics(test, SimpleNamespace(papi=PapiProbeConfig(events=["PAPI_TOT_INS"])),
+                           logging.getLogger("t"))
+        assert test.metadata["metrics"]["papi_timeloop_tot_ins"] == 5
+
+    def test_store_pairs_names_with_rendered_events(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        test = self._names_test(tmp_path, ["PAPI_TOT_INS"])
+        write_rank(test.execution_dir / PAPI_DIRNAME, 0, {0: [("TimeLoop", {"PAPI_TOT_INS": "5"})]})
+        cfg = PapiProbeConfig(events=["{{ ev }}"], event_names=["e"])
+        store_papi_metrics(test, SimpleNamespace(papi=cfg), logging.getLogger("t"))
+        assert test.metadata["metrics"]["papi_timeloop_e"] == 5
+
+    def test_counts_csv_keeps_full_names(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        from iops.papi.reader import COUNTS_CSV
+        test = self._names_test(tmp_path, [NVML_ENERGY])
+        write_rank(test.execution_dir / PAPI_DIRNAME, 0, {0: [("TimeLoop", {NVML_ENERGY: "10"})]})
+        cfg = PapiProbeConfig(events=[NVML_ENERGY], event_names=["gpu_energy"])
+        store_papi_metrics(test, SimpleNamespace(papi=cfg), logging.getLogger("t"))
+        rows = list(csv.reader(open(test.execution_dir / COUNTS_CSV)))
+        assert ["0", "TimeLoop", NVML_ENERGY, "10"] in rows
+
+    def test_e2e_mapping_form(self, tmp_path):
+        rows = TestPapiEndToEnd()._run(tmp_path, papi_extra={"events": {"ins": "PAPI_TOT_INS"}})
+        assert len(rows) == 2
+        for row in rows:
+            assert float(row["metrics.papi_timeloop_ins"]) == int(row["vars.size"]) * ITERS * RANKS
+            assert "metrics.papi_timeloop_tot_ins" not in row

@@ -80,7 +80,7 @@ benchmark:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `enabled` | `true` | When the `papi:` block is present the probe is on. Set `false` to keep the block but turn the probe off. Must be a boolean. |
-| `events` | *(required)* | Non-empty list of PAPI event names, one per entry. IOPS joins them with commas into `PAPI_EVENTS`, so an entry containing a comma is rejected. Entries may be [Jinja templates](#events-as-templates). |
+| `events` | *(required)* | Non-empty list of PAPI event names, one per entry, or a mapping from a [short name](#short-event-names) to a PAPI event name. IOPS joins the event names with commas into `PAPI_EVENTS`, so an event containing a comma is rejected. Event names may be [Jinja templates](#events-as-templates). |
 | `env` | `{}` | Extra environment variables exported to the run (typically `KOKKOS_TOOLS_LIBS`). Names must match `[A-Za-z_][A-Za-z0-9_]*`, and a variable without a value (`null`) is an error. Values are converted to strings (`true`/`false` for booleans). See [Environment Variables](#environment-variables). |
 | `regions` | all regions | If set, only these regions are turned into metrics. Names are compared after [sanitizing](#naming), so `timeloop` matches the region `TimeLoop` and `Time Loop` matches `time-loop`. A configured region that no rank reports gets one warning, which lists the regions that were seen. Regions not listed are still written to the raw CSV. |
 | `aggregate` | `sum` | How the values of one event are combined over ranks: `sum`, `mean`, `max` or `min`. |
@@ -195,6 +195,31 @@ The region and the event are lowercased, a leading `PAPI_` is dropped from the e
 Each `:` becomes `_`, so `rapl:::PACKAGE_ENERGY:PACKAGE0` contains three underscores after `rapl`.
 
 If two names sanitize to the same metric (regions `Time Loop` and `time-loop`, say), **the first wins**, a warning names what was dropped, and the values are never summed together.
+
+### Short event names
+
+Derived names can be long and depend on the hardware: the NVML energy event gives `papi_timeloop_nvml___nvidia_a100_pcie_40gb_device_0_total_energy_consumption` on an A100 and a different name on a V100. Write `events` as a mapping to choose the event part of the metric name yourself:
+
+```yaml
+probes:
+  papi:
+    events:
+      gpu_energy: "nvml:::NVIDIA_A100-PCIE-40GB:device_0:total_energy_consumption"
+      ins: PAPI_TOT_INS
+```
+
+| Region | PAPI event | Metric |
+|--------|------------|--------|
+| `TimeLoop` | `nvml:::NVIDIA_A100-PCIE-40GB:device_0:total_energy_consumption` | `papi_timeloop_gpu_energy` |
+| `TimeLoop` | `PAPI_TOT_INS` | `papi_timeloop_ins` |
+
+The metric name then stays the same when only the event string changes, so plots and a Bayesian `objective_metric` keep working on other hardware.
+
+- A short name must match `[a-z][a-z0-9_]*`. `count` is not allowed, because `papi_<region>_count` is the region's instance count.
+- An event may appear only once, and a spec uses either the list form or the mapping form.
+- PAPI still receives the full event names in `PAPI_EVENTS`, and the [raw per-rank CSV](#raw-per-rank-values) keeps them.
+- The match between a short name and PAPI's output ignores a `=instant` qualifier.
+- PAPI's own keys (`cycles`, `real_time_nsec`) and keys without a short name keep their derived names. A short name that collides with another metric follows the first-wins rule above.
 
 ### What is collected, and when
 

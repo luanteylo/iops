@@ -100,11 +100,17 @@ _REDUCERS = {
 }
 
 
+def event_key(event: str) -> str:
+    """``event`` without a PAPI high-level qualifier such as ``=instant``."""
+    return event.split("=", 1)[0]
+
+
 def collect_papi(
     papi_dir: Path,
     regions: Optional[List[str]],
     aggregate: str,
     logger,
+    event_names: Optional[Dict[str, str]] = None,
 ) -> Optional[PapiCollection]:
     """Read ``<papi_dir>/papi_hl_output/rank_*.json`` into IOPS metrics.
 
@@ -114,9 +120,12 @@ def collect_papi(
     ``regions`` is compared on sanitized names, and each configured region no
     rank reported gets one warning. Metric names are checked once, after
     sanitizing: when two sources map to the same name the first wins and a
-    warning names both.
+    warning names both. ``event_names`` maps a configured event to its short
+    name, which replaces the derived event part of the metric name; matching
+    ignores a ``=...`` qualifier on either side.
     """
     reduce_values = _REDUCERS[aggregate]
+    short_of = {event_key(ev): name for ev, name in (event_names or {}).items()}
     out_dir = Path(papi_dir) / HL_SUBDIR
     files = sorted(out_dir.glob(RANK_GLOB)) if out_dir.is_dir() else []
     if not files:
@@ -163,7 +172,8 @@ def collect_papi(
         add(f"papi_{sanitize_name(region)}_count", f"instance count of region {region!r}",
             counts.get(region, 0), f"region {region!r}")
         for ev, vals in sorted(values.get(region, {}).items()):
-            add(metric_name(region, ev), f"event {ev!r} of region {region!r}",
+            add(metric_name(region, ev, short_of.get(event_key(ev))),
+                f"event {ev!r} of region {region!r}",
                 reduce_values(vals), f"region {region!r}")
 
     for loser, items in clashes.items():

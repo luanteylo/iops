@@ -39,7 +39,10 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
     papi_dir = test.execution_dir / PAPI_DIRNAME
     try:
         cfg = probes.papi
-        collection = collect_papi(papi_dir, cfg.regions, cfg.aggregate, logger)
+        # Pair short names with this test's events by position, so they still
+        # match when the configured events are templates rendered per test.
+        names = {ev: n for ev, n in zip(test.papi_events(), cfg.event_names) if n}
+        collection = collect_papi(papi_dir, cfg.regions, cfg.aggregate, logger, names)
         if collection is None:
             logger.warning(
                 f"  [PAPI] No PAPI output found in {papi_dir / 'papi_hl_output'}. "
