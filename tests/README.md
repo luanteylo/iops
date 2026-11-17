@@ -104,6 +104,258 @@ End-to-end workflows:
 - Post-script processing
 - Result verification
 
+### `test_papi_probe.py`
+PAPI hardware-counter probe (`benchmark.probes.papi`): 172 tests in 17 classes. None needs PAPI: rank files are synthetic or come from `tests/fixtures/papi/`, and end-to-end runs use `tests/fixtures/papi/fake_papi_app.py`.
+
+| Class | Tests | What it covers |
+|-------|------:|----------------|
+| `TestPapiConfig` | 28 | `probes.papi` parsing and validation: keys, defaults, `enabled`, events, `env` rules (ignored and invalid variables), `regions`, `aggregate`, Bayesian `objective_metric` on PAPI metrics |
+| `TestPapiNaming` | 4 | Metric-name rules: lowercase, `PAPI_` prefix dropped, other characters replaced with `_` |
+| `TestPapiReader` | 13 | Rank-file reader: instances and threads summed, ranks combined, invalid files skipped, only `papi_hl_output/` read, region filter, name collisions, real PAPI fixture |
+| `TestPapiAggregate` | 13 | Combining ranks with `aggregate` (sum, mean, max, min), instance count as max, `papi_ranks_reported`, metric-name collisions |
+| `TestPapiInjection` | 15 | `__iops_runtime_papi.sh` and `{{ papi.env }}`: exported variables, quoting, position after `#SBATCH`, user script wins, disabled probe, reserved variable `papi` |
+| `TestPapiCollection` | 7 | Per-test collection in LocalExecutor: metrics merged, no-output warning, failed tests skipped, cache guard, probe never fails a test |
+| `TestPapiEndToEnd` | 12 | Full IOPS runs with a fake PAPI application: results CSV, cache reuse rules, Bayesian objective, high-level API nested regions and threads, `create_folders_upfront`, disabled probe |
+| `TestPapiSlurm` | 6 | Collection in SlurmExecutor and KickoffSingleAllocationExecutor, skipped on parser failure |
+| `TestPapiPreflight` | 16 | Pre-flight check: `papi_avail`, unknown events, connector file, `KOKKOS_TOOLS_LIBS`, `perf_event_paranoid`, non-bash scripts; disables only for `executor: local` |
+| `TestPapiTemplatedEvents` | 5 | Events as Jinja templates rendered per test; rendered events that are empty or contain a comma are rejected |
+| `TestPapiCountsCsv` | 4 | Raw per-rank `__iops_papi_counts.csv` |
+| `TestPapiReport` | 12 | Run metadata registration, Hardware Counters report section, custom plots, parser-less runs |
+| `TestPapiImports` | 6 | Each `iops.papi` module can be imported first (no circular import) |
+| `TestPapiShortNamesConfig` | 9 | Short event names: mapping form of `events` and its validation |
+| `TestPapiShortNames` | 10 | Short event names in metric names, paired with rendered events, full names kept in `PAPI_EVENTS` and the CSV |
+| `TestPapiInstantEvents` | 6 | Instantaneous events (`=instant`) averaged over region instances, counters still summed |
+| `TestPapiShortNamesReviewFixes` | 6 | `=` qualifiers kept in event matching; cache reuse checks short names |
+
+<details>
+<summary>All 172 tests</summary>
+
+**`TestPapiConfig`**
+
+- `test_papi_absent_is_none`
+- `test_papi_minimal_defaults`
+- `test_papi_enabled_false_keeps_section`
+- `test_papi_null_is_absent`
+- `test_papi_unknown_key_rejected`
+- `test_papi_events_required`
+- `test_papi_events_empty_rejected`
+- `test_papi_event_blank_rejected`
+- `test_papi_event_with_comma_rejected`
+- `test_papi_regions_empty_rejected`
+- `test_papi_aggregate_invalid_rejected`
+- `test_papi_aggregate_valid[sum]`
+- `test_papi_aggregate_valid[mean]`
+- `test_papi_aggregate_valid[max]`
+- `test_papi_aggregate_valid[min]`
+- `test_papi_env_values_stringified`
+- `test_papi_env_invalid_name_rejected[A B]`
+- `test_papi_env_invalid_name_rejected[KOKKOS-TOOLS-LIBS]`
+- `test_papi_env_invalid_name_rejected[X;cmd]`
+- `test_papi_env_invalid_name_rejected[1ABC]`
+- `test_papi_env_invalid_name_rejected[]`
+- `test_papi_env_null_value_rejected`
+- `test_papi_env_bool_values_lowercase`
+- `test_papi_env_ignored_vars_warn`
+- `test_objective_metric_papi_accepted`
+- `test_objective_metric_papi_in_configured_region_accepted`
+- `test_objective_metric_papi_rejected_outside_regions`
+- `test_objective_metric_papi_rejected_when_disabled`
+
+**`TestPapiNaming`**
+
+- `test_metric_name[TimeLoop-PAPI_TOT_CYC-papi_timeloop_tot_cyc]`
+- `test_metric_name[TimeLoop-rapl:::PACKAGE_ENERGY:PACKAGE0-papi_timeloop_rapl___package_energy_package0]`
+- `test_metric_name[a b-nvml:::Tesla_V100-PCIE-32GB:device_0:power-papi_a_b_nvml___tesla_v100_pcie_32gb_device_0_power]`
+- `test_metric_name[x-cycles-papi_x_cycles]`
+
+**`TestPapiReader`**
+
+- `test_instances_summed_per_region`
+- `test_threads_summed_count_is_max`
+- `test_ranks_summed_by_default`
+- `test_regions_filter`
+- `test_regions_filter_matches_sanitized_names`
+- `test_unmatched_region_warns_once`
+- `test_non_numeric_value_skipped`
+- `test_no_rank_files_returns_none`
+- `test_real_fixture_parses[6.0.0.1-wiki]`
+- `test_wiki_fixture_values`
+- `test_invalid_rank_file_is_skipped`
+- `test_only_current_output_dir_is_read`
+- `test_sanitized_name_collision_warns_and_keeps_first`
+
+**`TestPapiAggregate`**
+
+- `test_reductions[sum-100]`
+- `test_reductions[mean-50]`
+- `test_reductions[max-60]`
+- `test_reductions[min-40]`
+- `test_count_is_max_whatever_aggregate[sum]`
+- `test_count_is_max_whatever_aggregate[mean]`
+- `test_count_is_max_whatever_aggregate[max]`
+- `test_count_is_max_whatever_aggregate[min]`
+- `test_ranks_reported`
+- `test_mean_over_ranks_that_report_region`
+- `test_cross_boundary_collision_warns_and_keeps_first`
+- `test_event_named_count_does_not_overwrite_count`
+- `test_region_cannot_clobber_ranks_reported`
+
+**`TestPapiInjection`**
+
+- `test_runtime_script_exports`
+- `test_value_with_spaces_quoted`
+- `test_injected_after_sbatch`
+- `test_no_papi_default_probes_writes_nothing`
+- `test_no_papi_script_unchanged`
+- `test_disabled_papi_writes_nothing`
+- `test_papi_only_probe_injects`
+- `test_papi_env_template_value`
+- `test_user_script_value_wins`
+- `test_var_named_papi_rejected_when_probe_enabled`
+- `test_var_named_papi_rejected_when_probe_disabled`
+- `test_disabled_probe_papi_env_is_empty`
+- `test_papi_env_follows_enabled_at_render_time`
+- `test_papi_env_without_execution_dir`
+- `test_var_named_papi_loads_without_probe`
+
+**`TestPapiCollection`**
+
+- `test_metrics_merged_on_success`
+- `test_cache_entry_matches`
+- `test_no_output_warns_and_adds_nothing`
+- `test_failed_test_not_collected`
+- `test_probe_absent_noop`
+- `test_papi_active_false_for_mock_probes`
+- `test_reader_exception_logged_once`
+
+**`TestPapiEndToEnd`**
+
+- `test_metrics_in_results_csv`
+- `test_metrics_in_cache`
+- `test_bayesian_objective_on_papi_metric`
+- `test_hl_api_nested_regions_and_threads`
+- `test_create_folders_upfront_collects_metrics`
+- `test_create_folders_upfront_dry_run`
+- `test_disabled_probe_papi_env_renders_empty`
+- `test_local_preflight_disable_keeps_papi_env`
+- `test_cache_rerun_with_other_events_reexecutes`
+- `test_cache_rerun_with_same_events_is_hit`
+- `test_cache_without_papi_then_probe_enabled_reexecutes`
+- `test_cache_without_probe_unchanged`
+
+**`TestPapiSlurm`**
+
+- `test_slurm_collects_rank_files`
+- `test_kickoff_collects_rank_files`
+- `test_slurm_hook_called_once_on_success`
+- `test_kickoff_hook_called_once_on_success`
+- `test_slurm_parser_failure_skips_papi`
+- `test_kickoff_parser_failure_skips_papi`
+
+**`TestPapiPreflight`**
+
+- `test_all_good_keeps_enabled_no_warning`
+- `test_missing_papi_avail_disables_local`
+- `test_unknown_event_disables_local_single_warning`
+- `test_native_event_is_accepted`
+- `test_instant_suffix_stripped_for_check`
+- `test_templated_event_skipped`
+- `test_missing_connector_disables_local`
+- `test_existing_connector_ok`
+- `test_kokkos_tools_libs_in_environ_warns`
+- `test_paranoid_3_warns`
+- `test_non_bash_disables`
+- `test_slurm_preflight_never_disables`
+- `test_slurm_unknown_events_warn_keep_enabled`
+- `test_slurm_skips_paranoid`
+- `test_event_check_timeout_counts_unknown`
+- `test_probe_absent_runs_no_subprocess`
+
+**`TestPapiTemplatedEvents`**
+
+- `test_each_test_gets_own_events`
+- `test_rendered_event_with_comma_raises`
+- `test_rendered_empty_event_raises[]`
+- `test_rendered_empty_event_raises[   ]`
+- `test_preflight_makes_no_subprocess_call_for_templated`
+
+**`TestPapiCountsCsv`**
+
+- `test_rows_per_rank_region_event`
+- `test_filtered_region_still_in_csv`
+- `test_no_output_no_csv`
+- `test_csv_failure_warns_once_and_keeps_metrics`
+
+**`TestPapiReport`**
+
+- `test_metrics_registered_once[1]`
+- `test_metrics_registered_once[2]`
+- `test_metrics_registered_for_cached_tests`
+- `test_hardware_counters_section`
+- `test_section_disabled`
+- `test_run_without_papi_has_no_section`
+- `test_custom_plot_on_papi_metric`
+- `test_report_for_parser_less_papi_run`
+- `test_parser_less_fallback_selection`
+- `test_parser_less_fallback_empty_selection_uses_all`
+- `test_parser_metrics_win_over_fallback`
+- `test_parser_metric_named_papi_without_probe`
+
+**`TestPapiImports`**
+
+- `test_module_imports_first[config]`
+- `test_module_imports_first[env]`
+- `test_module_imports_first[naming]`
+- `test_module_imports_first[reader]`
+- `test_module_imports_first[collect]`
+- `test_module_imports_first[preflight]`
+
+**`TestPapiShortNamesConfig`**
+
+- `test_mapping_form_parses`
+- `test_list_form_has_no_names`
+- `test_short_name_invalid_rejected`
+- `test_short_name_count_rejected`
+- `test_short_name_non_string_key_rejected`
+- `test_mapping_duplicate_event_rejected`
+- `test_mapping_empty_rejected`
+- `test_mapping_blank_event_rejected`
+- `test_mapping_event_with_comma_rejected`
+
+**`TestPapiShortNames`**
+
+- `test_metric_name_with_short`
+- `test_reader_applies_short_names`
+- `test_reader_keeps_papi_own_keys`
+- `test_short_name_matches_ignoring_qualifier[x:power=instant-x:power]`
+- `test_short_name_matches_ignoring_qualifier[x:power-x:power=instant]`
+- `test_short_name_collision_first_wins`
+- `test_config_without_event_names_uses_derived_names`
+- `test_store_pairs_names_with_rendered_events`
+- `test_counts_csv_keeps_full_names`
+- `test_e2e_mapping_form`
+
+**`TestPapiInstantEvents`**
+
+- `test_instant_event_averaged_by_type`
+- `test_instant_event_averaged_by_suffix`
+- `test_delta_event_still_summed`
+- `test_instant_event_averaged_across_threads`
+- `test_instant_ranks_use_aggregate`
+- `test_counts_csv_instant_is_per_rank_mean`
+
+**`TestPapiShortNamesReviewFixes`**
+
+- `test_event_key_strips_only_instant`
+- `test_short_names_distinguish_equals_qualifiers`
+- `test_mapping_same_event_with_and_without_instant_rejected`
+- `test_cache_rejects_renamed_short_name`
+- `test_cache_entry_without_names_counts_as_list_form`
+- `test_store_records_short_names`
+
+</details>
+
+
 ## Test Coverage
 
 Current test coverage includes:
@@ -114,6 +366,7 @@ Current test coverage includes:
 - ✅ Executor functionality (local, SLURM)
 - ✅ Post-script execution
 - ✅ End-to-end integration
+- ✅ PAPI hardware-counter probe (`test_papi_probe.py`)
 
 ## Adding New Tests
 
