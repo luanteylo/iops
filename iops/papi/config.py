@@ -6,6 +6,7 @@ import re
 from typing import Any, Optional
 
 from iops.config.models import ConfigValidationError, PapiProbeConfig, ProbesConfig
+from iops.papi.naming import event_key
 
 ALLOWED_PAPI_KEYS = {"enabled", "events", "env", "regions", "aggregate"}
 IGNORED_ENV_VARS = ("PAPI_EVENTS", "PAPI_OUTPUT_DIRECTORY")
@@ -39,7 +40,8 @@ def _named_events(mapping: dict) -> tuple:
         if not isinstance(event, str) or not event.strip():
             raise ConfigValidationError(f"{_PATH}.events.{name} must be a PAPI event name")
         event = event.strip()
-        if event in events:
+        # "x" and "x=instant" are the same PAPI event.
+        if event_key(event) in {event_key(e) for e in events}:
             raise ConfigValidationError(f"{_PATH}.events: {event!r} is listed more than once")
         events.append(event)
         names.append(name)

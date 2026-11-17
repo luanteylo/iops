@@ -228,7 +228,7 @@ The metric name then stays the same when only the event string changes, so plots
 - Only `<PAPI_OUTPUT_DIRECTORY>/papi_hl_output/` is read. PAPI renames an existing folder to `papi_hl_output-<timestamp>` instead of overwriting it (for example when a test is rerun in the same directory); those older folders are ignored so data is never counted twice.
 - If a successful test produced no PAPI output, a warning is logged that points at `KOKKOS_TOOLS_LIBS` and the sourced PAPI script, and **no empty values are recorded**.
 - The metric names are registered in `__iops_run_metadata.json`, for executed and cached tests alike.
-- With `--use-cache`, a cached result is reused only if it was recorded by the probe with the same rendered `events`. A result cached without the probe, or with other events, is treated as a cache miss and the test runs again.
+- With `--use-cache`, a cached result is reused only if it was recorded by the probe with the same rendered `events` and the same [short names](#short-event-names). A result cached without the probe, with other events, or with other short names (so other metric names) is treated as a cache miss and the test runs again.
 - Rank files are read one at a time, and the raw JSON of a file is released before the next one is read. The per-rank totals (one value per rank, region and event) are kept until the test is done, to write the [raw per-rank CSV](#raw-per-rank-values), so memory grows with the number of ranks times regions times events, but not with the size of the JSON files.
 
 ---

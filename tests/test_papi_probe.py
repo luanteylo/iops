@@ -1594,3 +1594,55 @@ class TestPapiInstantEvents:
         rows = list(csv.reader(open(test.execution_dir / COUNTS_CSV)))
         row = next(r for r in rows if r[2] == POWER)
         assert float(row[3]) == 50
+
+
+# ============================================================================ #
+# Final-review fixes: "=" qualifiers and the cache guard
+# ============================================================================ #
+
+class TestPapiShortNamesReviewFixes:
+    def test_event_key_strips_only_instant(self):
+        from iops.papi.reader import event_key
+        assert event_key("x:power=instant") == "x:power"
+        assert event_key("perf::A:c=1") == "perf::A:c=1"
+
+    def test_short_names_distinguish_equals_qualifiers(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("R", {"perf::A:c=1": "100", "perf::A:c=2": "7"})]})
+        c = collect_papi(tmp_path, None, "sum", _LOG,
+                         event_names={"perf::A:c=1": "c1", "perf::A:c=2": "c2"})
+        assert c.metrics["papi_r_c1"] == 100
+        assert c.metrics["papi_r_c2"] == 7
+
+    def test_mapping_same_event_with_and_without_instant_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="more than once"):
+            _load(sample_config_dict, tmp_path,
+                  {"events": {"a": "x:power", "b": "x:power=instant"}})
+
+    def _cache_test(self, names):
+        from iops.config.models import PapiProbeConfig
+        return SimpleNamespace(papi_events=lambda: [NVML_ENERGY],
+                               papi_config=PapiProbeConfig(events=[NVML_ENERGY], event_names=names))
+
+    def test_cache_rejects_renamed_short_name(self):
+        from iops.papi.collect import cache_entry_matches
+        m = {"papi_ranks_reported": 1}
+        md = {"__papi": {"events": [NVML_ENERGY], "event_names": ["gpu_energy"]}}
+        assert cache_entry_matches(self._cache_test(["gpu_energy"]), m, md) is True
+        assert cache_entry_matches(self._cache_test(["energy"]), m, md) is False
+        assert cache_entry_matches(self._cache_test([None]), m, md) is False
+
+    def test_cache_entry_without_names_counts_as_list_form(self):
+        from iops.papi.collect import cache_entry_matches
+        m = {"papi_ranks_reported": 1}
+        md = {"__papi": {"events": [NVML_ENERGY]}}
+        assert cache_entry_matches(self._cache_test([None]), m, md) is True
+        assert cache_entry_matches(self._cache_test(["gpu_energy"]), m, md) is False
+
+    def test_store_records_short_names(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        test = _coll_test(tmp_path)
+        test.papi_events = lambda: [NVML_ENERGY]
+        write_rank(test.execution_dir / PAPI_DIRNAME, 0, {0: [("TimeLoop", {NVML_ENERGY: "10"})]})
+        cfg = PapiProbeConfig(events=[NVML_ENERGY], event_names=["gpu_energy"])
+        store_papi_metrics(test, SimpleNamespace(papi=cfg), logging.getLogger("t"))
+        assert test.metadata["__papi"]["event_names"] == ["gpu_energy"]

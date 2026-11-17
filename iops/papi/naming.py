@@ -4,6 +4,18 @@ import re
 from typing import Optional
 
 
+INSTANT_SUFFIX = "=instant"
+
+
+def event_key(event: str) -> str:
+    """``event`` without PAPI high-level's ``=instant`` qualifier.
+
+    Only that suffix is removed: native events can carry other ``=`` qualifiers
+    (``perf::X:c=1``) that are part of the event's identity.
+    """
+    return event[: -len(INSTANT_SUFFIX)] if event.endswith(INSTANT_SUFFIX) else event
+
+
 def sanitize_name(name: str) -> str:
     """Lowercase ``name`` and replace every char other than a-z, 0-9, _ with ``_``."""
     return re.sub(r"[^a-z0-9_]", "_", name.lower())

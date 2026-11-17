@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional
 
 from iops.papi.config import papi_active
 from iops.papi.env import PAPI_DIRNAME
+from iops.papi.naming import INSTANT_SUFFIX
 from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi, rank_value
 
 if TYPE_CHECKING:
@@ -44,11 +45,11 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
     papi_dir = test.execution_dir / PAPI_DIRNAME
     try:
         cfg = probes.papi
-        # Pair short names with this test's events by position, so they still
-        # match when the configured events are templates rendered per test.
-        names = {ev: n for ev, n in zip(test.papi_events(), cfg.event_names) if n}
+        events = list(test.papi_events())
+        short = _paired_names(events, cfg)
+        names = {ev: n for ev, n in zip(events, short) if n}
         # Fallback for files that do not type their events: "=instant" in the config.
-        instant = {ev for ev in test.papi_events() if ev.endswith("=instant")}
+        instant = {ev for ev in events if ev.endswith(INSTANT_SUFFIX)}
         collection = collect_papi(papi_dir, cfg.regions, cfg.aggregate, logger, names, instant)
         if collection is None:
             logger.warning(
@@ -58,14 +59,14 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
                 "with the sourced IOPS PAPI script."
             )
             return
-        events = list(test.papi_events())
         test.metadata.setdefault("metrics", {}).update(collection.metrics)
         test.metadata["__papi"] = {
             "ranks_reported": collection.ranks_reported,
             "skipped_files": [str(p) for p in collection.skipped_files],
-            # Rendered events, so a cached entry can be checked against the
-            # current configuration (see cache_entry_matches).
+            # Rendered events and their short names, so a cached entry can be
+            # checked against the current configuration (see cache_entry_matches).
             "events": events,
+            "event_names": short,
         }
     except Exception as e:
         logger.warning(f"  [PAPI] Failed to collect PAPI metrics from {papi_dir}: {e}")
@@ -78,15 +79,30 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
         logger.warning(f"  [PAPI] Failed to write {csv_path}: {e}")
 
 
+def _paired_names(events, cfg) -> list:
+    """Short name (or None) for each of ``events``, paired by position.
+
+    Pairing by position keeps names matched when the configured events are
+    templates rendered per test.
+    """
+    names = list(getattr(cfg, "event_names", None) or [])
+    return [names[i] if i < len(names) else None for i in range(len(events))]
+
+
 def cache_entry_matches(test, cached_metrics, cached_metadata) -> bool:
     """True if a cached result holds PAPI counters for ``test``'s current events.
 
-    Used only while the probe is active: an entry cached without the probe, or
-    with other (rendered) events, must not be reused.
+    Used only while the probe is active: an entry cached without the probe, with
+    other (rendered) events, or with other short names (so other metric names)
+    must not be reused. An entry stored without names counts as the list form.
     """
     papi_meta = (cached_metadata or {}).get("__papi")
     if not isinstance(papi_meta, dict):
         return False
-    if papi_meta.get("events") != list(test.papi_events()):
+    events = list(test.papi_events())
+    if papi_meta.get("events") != events:
+        return False
+    current = _paired_names(events, getattr(test, "papi_config", None))
+    if papi_meta.get("event_names", [None] * len(events)) != current:
         return False
     return RANKS_REPORTED_METRIC in (cached_metrics or {})

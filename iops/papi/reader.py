@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Union
 
-from iops.papi.naming import metric_name, sanitize_name
+from iops.papi.naming import event_key, metric_name, sanitize_name
 
 HL_SUBDIR = "papi_hl_output"
 RANK_GLOB = "rank_*.json"
@@ -129,11 +129,6 @@ _REDUCERS = {
 }
 
 
-def event_key(event: str) -> str:
-    """``event`` without a PAPI high-level qualifier such as ``=instant``."""
-    return event.split("=", 1)[0]
-
-
 def collect_papi(
     papi_dir: Path,
     regions: Optional[List[str]],
@@ -152,7 +147,7 @@ def collect_papi(
     sanitizing: when two sources map to the same name the first wins and a
     warning names both. ``event_names`` maps a configured event to its short
     name, which replaces the derived event part of the metric name; matching
-    ignores a ``=...`` qualifier on either side. ``instant_events`` (event keys)
+    ignores a ``=instant`` qualifier on either side. ``instant_events`` (event keys)
     marks events read at region end when a rank file gives no type for them;
     see ``rank_value``.
     """
