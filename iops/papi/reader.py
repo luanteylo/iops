@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Union
 
-from iops.papi.naming import event_key, metric_name, sanitize_name
+from iops.papi.naming import event_key, kokkos_region_name, metric_name, sanitize_name
 
 HL_SUBDIR = "papi_hl_output"
 RANK_GLOB = "rank_*.json"
@@ -77,6 +77,21 @@ def _parse_number(value) -> Optional[Union[int, float]]:
     return num
 
 
+def _region_names(raw_names) -> Dict[str, str]:
+    """Map each region name of one rank file to the name IOPS uses for it.
+
+    The official connector's region prefix is removed (``kokkos_region_name``),
+    except when the file also has the bare name: those are two different
+    measurements of the region and merging them would count it twice.
+    """
+    raw = set(raw_names)
+    names = {}
+    for name in raw:
+        short = kokkos_region_name(name)
+        names[name] = name if short != name and short in raw else short
+    return names
+
+
 def read_rank_file(path: Path) -> RankData:
     """Parse one rank file. Raises ValueError on invalid JSON or shape."""
     path = Path(path)
@@ -101,11 +116,17 @@ def read_rank_file(path: Path) -> RankData:
         regions = thread.get("regions") if isinstance(thread, dict) else None
         if not isinstance(regions, dict):
             raise ValueError(f"{path.name}: thread {tid} has no 'regions' object")
-        instances: Dict[str, int] = {}
         for rid, region in regions.items():
             if not isinstance(region, dict) or not isinstance(region.get("name"), str):
                 raise ValueError(f"{path.name}: region {rid} has no 'name'")
-            name = region["name"]
+    display = _region_names(
+        region["name"] for thread in threads.values() for region in thread["regions"].values()
+    )
+    for tid, thread in threads.items():
+        regions = thread["regions"]
+        instances: Dict[str, int] = {}
+        for rid, region in regions.items():
+            name = display[region["name"]]
             instances[name] = instances.get(name, 0) + 1
             totals = result.totals.setdefault(name, {})
             samples = result.samples.setdefault(name, {})

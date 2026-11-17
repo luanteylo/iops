@@ -121,6 +121,23 @@ The Kokkos Tools PAPI connector is loaded by Kokkos through `KOKKOS_TOOLS_LIBS`.
 
 If both are present, **your script wins**: the probe script is sourced first, so a later `export` in the script body overrides it. A value already present in the submission environment is overridden by the probe value or by your script, if either sets it. When `KOKKOS_TOOLS_LIBS` is already set in the submission environment, IOPS warns about it and shows the value, so you can check which one is in effect.
 
+### Region names written by the connector
+
+The official Kokkos Tools PAPI connector measures every Kokkos event and prefixes each name with its type:
+
+| In the application | Name in the PAPI output | Name in IOPS |
+|--------------------|-------------------------|--------------|
+| profile region `TimeLoop` | `kokkosp_profile_region:TimeLoop` | `TimeLoop` |
+| kernel `HyperbolicUpdate::flux` | `kokkosp_parallel_for:HyperbolicUpdate::flux` (also `_reduce`, `_scan`) | unchanged |
+| any deep copy | `kokkosp_deep_copy` | unchanged |
+| profile section `IO`, id 3 | `IO:3` | unchanged |
+
+IOPS removes the `kokkosp_profile_region:` prefix, so a profile region has the same name whichever writes it: the official connector, a connector that writes bare region names, or `PAPI_hl_region_begin` markers in the code. `regions: [TimeLoop]` and the metric `papi_timeloop_tot_cyc` therefore work with all of them. Kernels, copies and sections keep the name the connector gave them: select a kernel with its full name, for example `regions: ["kokkosp_parallel_for:HyperbolicUpdate::flux"]`, which gives `papi_kokkosp_parallel_for_hyperbolicupdate__flux_tot_cyc`.
+
+If one rank file has both `TimeLoop` and `kokkosp_profile_region:TimeLoop` (PAPI markers in the code and the connector at the same time), they are two measurements of the same region and are not merged: the prefixed one keeps its full name.
+
+Without `regions`, every kernel becomes a set of metrics: on Dyablo, the official connector reports about 140 distinct names. Set `regions` to the profile regions you need.
+
 ---
 
 ## Using `{{ papi.env }}`
@@ -195,6 +212,8 @@ The region and the event are lowercased, a leading `PAPI_` is dropped from the e
 
 Each `:` becomes `_`, so `rapl:::PACKAGE_ENERGY:PACKAGE0` contains three underscores after `rapl`.
 
+Before sanitizing, a profile region written by the official Kokkos Tools connector loses its `kokkosp_profile_region:` prefix (see [Region names written by the connector](#region-names-written-by-the-connector)).
+
 If two names sanitize to the same metric (regions `Time Loop` and `time-loop`, say), **the first wins**, a warning names what was dropped, and the values are never summed together.
 
 ### Short event names
@@ -268,7 +287,7 @@ Consequences:
 
 - Instrument coarse regions. Counting NVML on hundreds of thousands of tiny regions can multiply the run time.
 - Compare against a run without the probe before trusting timings measured with it. The probe's own overhead is included in the measured values.
-- Use `regions` to limit what becomes a metric, but note that it does not reduce what PAPI reads: choose regions in the application for that.
+- Use `regions` to limit what becomes a metric, but note that it does not reduce what PAPI reads. The official Kokkos Tools connector reads the counters around every kernel and copy, whatever `regions` says: the 481,000 regions above are mostly kernels. With NVML events, that overhead makes it unusable for energy today; measuring only selected regions needs a connector that filters them.
 
 ### NVML update interval
 

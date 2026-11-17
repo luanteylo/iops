@@ -105,7 +105,7 @@ End-to-end workflows:
 - Result verification
 
 ### `test_papi_probe.py`
-PAPI hardware-counter probe (`benchmark.probes.papi`): 172 tests in 17 classes. None needs PAPI: rank files are synthetic or come from `tests/fixtures/papi/`, and end-to-end runs use `tests/fixtures/papi/fake_papi_app.py`.
+PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. None needs PAPI: rank files are synthetic or come from `tests/fixtures/papi/`, and end-to-end runs use `tests/fixtures/papi/fake_papi_app.py`.
 
 | Class | Tests | What it covers |
 |-------|------:|----------------|
@@ -126,9 +126,10 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 172 tests in 17 classes. 
 | `TestPapiShortNames` | 10 | Short event names in metric names, paired with rendered events, full names kept in `PAPI_EVENTS` and the CSV |
 | `TestPapiInstantEvents` | 6 | Instantaneous events (`=instant`) averaged over region instances, counters still summed |
 | `TestPapiShortNamesReviewFixes` | 6 | `=` qualifiers kept in event matching; cache reuse checks short names |
+| `TestPapiOfficialConnectorNames` | 15 | Official Kokkos Tools connector names: `kokkosp_profile_region:` prefix removed from profile regions, kernels, copies and sections kept, bare and prefixed names in one file not merged, CSV region names |
 
 <details>
-<summary>All 172 tests</summary>
+<summary>All 187 tests</summary>
 
 **`TestPapiConfig`**
 
@@ -352,6 +353,24 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 172 tests in 17 classes. 
 - `test_cache_rejects_renamed_short_name`
 - `test_cache_entry_without_names_counts_as_list_form`
 - `test_store_records_short_names`
+
+**`TestPapiOfficialConnectorNames`**
+
+- `test_kokkos_region_name[kokkosp_profile_region:TimeLoop-TimeLoop]`
+- `test_kokkos_region_name[kokkosp_profile_region:AMR: adapt-AMR: adapt]`
+- `test_kokkos_region_name[kokkosp_profile_region:kokkosp_profile_region:x-kokkosp_profile_region:x]`
+- `test_kokkos_region_name[kokkosp_profile_region:-kokkosp_profile_region:]`
+- `test_kokkos_region_name[TimeLoop-TimeLoop]`
+- `test_kokkos_region_name[kokkosp_parallel_for:Foo-kokkosp_parallel_for:Foo]`
+- `test_kokkos_region_name[kokkosp_deep_copy-kokkosp_deep_copy]`
+- `test_kokkos_region_name[IO:3-IO:3]`
+- `test_configured_regions_match_official_names`
+- `test_metric_names_same_for_both_connectors`
+- `test_kernels_and_copies_keep_their_names`
+- `test_kernel_selected_by_its_full_name`
+- `test_rank_file_regions_use_stripped_names`
+- `test_bare_and_prefixed_in_one_file_are_not_merged`
+- `test_counts_csv_uses_stripped_region_names`
 
 </details>
 

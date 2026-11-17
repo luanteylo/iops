@@ -1646,3 +1646,98 @@ class TestPapiShortNamesReviewFixes:
         cfg = PapiProbeConfig(events=[NVML_ENERGY], event_names=["gpu_energy"])
         store_papi_metrics(test, SimpleNamespace(papi=cfg), logging.getLogger("t"))
         assert test.metadata["__papi"]["event_names"] == ["gpu_energy"]
+
+
+# ---------------------------------------------------------------------------
+# Kokkos Tools official PAPI connector: region names carry a type prefix
+# ---------------------------------------------------------------------------
+
+from iops.papi.naming import KOKKOS_REGION_PREFIX, kokkos_region_name
+
+KR = KOKKOS_REGION_PREFIX  # "kokkosp_profile_region:"
+
+
+def _official_rank(papi_dir, rank=0):
+    """A rank file shaped like the official connector's (Dyablo, M0 k5_official)."""
+    return write_rank(papi_dir, rank, {0: [
+        (KR + "Total", {"PAPI_TOT_CYC": "100"}),
+        (KR + "TimeLoop", {"PAPI_TOT_CYC": "30"}),
+        (KR + "TimeLoop", {"PAPI_TOT_CYC": "40"}),
+        (KR + "AMR: adapt", {"PAPI_TOT_CYC": "5"}),
+        ("kokkosp_parallel_for:HyperbolicUpdate::flux", {"PAPI_TOT_CYC": "7"}),
+        ("kokkosp_parallel_scan:AMRmesh::init", {"PAPI_TOT_CYC": "2"}),
+        ("kokkosp_deep_copy", {"PAPI_TOT_CYC": "1"}),
+        ("kokkosp_deep_copy", {"PAPI_TOT_CYC": "1"}),
+    ]})
+
+
+class TestPapiOfficialConnectorNames:
+    @pytest.mark.parametrize("raw,expected", [
+        (KR + "TimeLoop", "TimeLoop"),
+        (KR + "AMR: adapt", "AMR: adapt"),          # a colon in the name stays
+        (KR + KR + "x", KR + "x"),                  # only one prefix is removed
+        (KR, KR),                                   # nothing left: keep as written
+        ("TimeLoop", "TimeLoop"),
+        ("kokkosp_parallel_for:Foo", "kokkosp_parallel_for:Foo"),
+        ("kokkosp_deep_copy", "kokkosp_deep_copy"),
+        ("IO:3", "IO:3"),                           # profile section, kept
+    ])
+    def test_kokkos_region_name(self, raw, expected):
+        assert kokkos_region_name(raw) == expected
+
+    def test_configured_regions_match_official_names(self, tmp_path, caplog):
+        _official_rank(tmp_path)
+        with caplog.at_level(logging.WARNING, logger=_LOG.name):
+            res = collect_papi(tmp_path, ["Total", "TimeLoop"], "sum", _LOG)
+        assert res.metrics["papi_total_tot_cyc"] == 100
+        assert res.metrics["papi_timeloop_tot_cyc"] == 70
+        assert res.metrics["papi_timeloop_count"] == 2
+        assert not any("kokkosp" in k for k in res.metrics)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_metric_names_same_for_both_connectors(self, tmp_path):
+        official, custom = tmp_path / "official", tmp_path / "custom"
+        write_rank(official, 0, {0: [(KR + "TimeLoop", {"PAPI_TOT_CYC": "3"})]})
+        write_rank(custom, 0, {0: [("TimeLoop", {"PAPI_TOT_CYC": "3"})]})
+        a = collect_papi(official, ["TimeLoop"], "sum", _LOG).metrics
+        b = collect_papi(custom, ["TimeLoop"], "sum", _LOG).metrics
+        assert a == b
+
+    def test_kernels_and_copies_keep_their_names(self, tmp_path):
+        _official_rank(tmp_path)
+        res = collect_papi(tmp_path, None, "sum", _LOG)
+        assert res.metrics["papi_kokkosp_parallel_for_hyperbolicupdate__flux_tot_cyc"] == 7
+        assert res.metrics["papi_kokkosp_parallel_scan_amrmesh__init_tot_cyc"] == 2
+        assert res.metrics["papi_kokkosp_deep_copy_count"] == 2
+        assert res.metrics["papi_amr__adapt_tot_cyc"] == 5
+
+    def test_kernel_selected_by_its_full_name(self, tmp_path):
+        _official_rank(tmp_path)
+        res = collect_papi(tmp_path, ["kokkosp_parallel_for:HyperbolicUpdate::flux"],
+                           "sum", _LOG)
+        assert res.metrics["papi_kokkosp_parallel_for_hyperbolicupdate__flux_tot_cyc"] == 7
+        assert not any(k.startswith("papi_timeloop_") for k in res.metrics)
+
+    def test_rank_file_regions_use_stripped_names(self, tmp_path):
+        rd = read_rank_file(_official_rank(tmp_path))
+        assert rd.totals["TimeLoop"]["PAPI_TOT_CYC"] == 70
+        assert rd.counts["TimeLoop"] == 2
+        assert KR + "TimeLoop" not in rd.totals
+        assert "kokkosp_deep_copy" in rd.totals
+
+    def test_bare_and_prefixed_in_one_file_are_not_merged(self, tmp_path):
+        # A code with its own PAPI markers *and* the connector: two different
+        # measurements of "TimeLoop"; merging them would double count.
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {"PAPI_TOT_CYC": "1"}),
+                                     (KR + "TimeLoop", {"PAPI_TOT_CYC": "2"})]})
+        res = collect_papi(tmp_path, None, "sum", _LOG)
+        assert res.metrics["papi_timeloop_tot_cyc"] == 1
+        assert res.metrics["papi_kokkosp_profile_region_timeloop_tot_cyc"] == 2
+
+    def test_counts_csv_uses_stripped_region_names(self, tmp_path):
+        test = _coll_test(tmp_path)
+        _official_rank(test.execution_dir / PAPI_DIRNAME)
+        store_papi_metrics(test, _probes(), logging.getLogger("t"))
+        csv_path = next(test.execution_dir.rglob("*.csv"))
+        regions = {row["region"] for row in csv.DictReader(open(csv_path))}
+        assert "TimeLoop" in regions and KR + "TimeLoop" not in regions

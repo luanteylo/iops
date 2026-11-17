@@ -5,6 +5,21 @@ from typing import Optional
 
 
 INSTANT_SUFFIX = "=instant"
+KOKKOS_REGION_PREFIX = "kokkosp_profile_region:"
+
+
+def kokkos_region_name(name: str) -> str:
+    """Region ``name`` without the official Kokkos Tools connector's prefix.
+
+    The connector writes a Kokkos profile region ``TimeLoop`` as
+    ``kokkosp_profile_region:TimeLoop``; the region-only connector and PAPI
+    markers in the code write ``TimeLoop``. Removing the prefix gives both the
+    same region and metric names. Kernels (``kokkosp_parallel_for:...``), deep
+    copies and profile sections keep the name the connector gave them.
+    """
+    if name.startswith(KOKKOS_REGION_PREFIX) and len(name) > len(KOKKOS_REGION_PREFIX):
+        return name[len(KOKKOS_REGION_PREFIX):]
+    return name
 
 
 def event_key(event: str) -> str:
