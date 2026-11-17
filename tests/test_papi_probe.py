@@ -155,11 +155,13 @@ FIXTURES = Path(__file__).parent / "fixtures" / "papi"
 _LOG = logging.getLogger("test_papi_reader")
 
 
-def write_rank(papi_dir, rank, threads, subdir=HL_SUBDIR):
+def write_rank(papi_dir, rank, threads, subdir=HL_SUBDIR, event_definitions=None):
     """threads: {tid: [(region_name, {event: value}), ...]}"""
     out = Path(papi_dir) / subdir
     out.mkdir(parents=True, exist_ok=True)
     data = {"papi_version": "7.0.0", "threads": {}}
+    if event_definitions is not None:
+        data["event_definitions"] = event_definitions
     rid = 0
     for tid, regions in threads.items():
         entry = {}
@@ -1538,3 +1540,57 @@ class TestPapiShortNames:
         for row in rows:
             assert float(row["metrics.papi_timeloop_ins"]) == int(row["vars.size"]) * ITERS * RANKS
             assert "metrics.papi_timeloop_tot_ins" not in row
+
+
+# ============================================================================ #
+# Instantaneous events
+# ============================================================================ #
+
+POWER = "x:power"
+
+
+def _three_instances(papi_dir, rank=0, values=("40", "50", "60"), defs=None):
+    write_rank(papi_dir, rank, {0: [("TimeLoop", {POWER: v}) for v in values]},
+               event_definitions=defs)
+
+
+class TestPapiInstantEvents:
+    def test_instant_event_averaged_by_type(self, tmp_path):
+        _three_instances(tmp_path, defs={POWER: {"component": "x", "type": "instant"}})
+        c = collect_papi(tmp_path, None, "sum", _LOG)
+        assert c.metrics["papi_timeloop_x_power"] == 50
+
+    def test_instant_event_averaged_by_suffix(self, tmp_path):
+        _three_instances(tmp_path)
+        c = collect_papi(tmp_path, None, "sum", _LOG, instant_events={POWER})
+        assert c.metrics["papi_timeloop_x_power"] == 50
+
+    def test_delta_event_still_summed(self, tmp_path):
+        _three_instances(tmp_path, defs={POWER: {"component": "x", "type": "delta"}})
+        c = collect_papi(tmp_path, None, "sum", _LOG, instant_events={POWER})
+        assert c.metrics["papi_timeloop_x_power"] == 150
+
+    def test_instant_event_averaged_across_threads(self, tmp_path):
+        write_rank(tmp_path, 0, {0: [("TimeLoop", {POWER: "40"}), ("TimeLoop", {POWER: "60"})],
+                                 1: [("TimeLoop", {POWER: "80"})]})
+        c = collect_papi(tmp_path, None, "sum", _LOG, instant_events={POWER})
+        assert c.metrics["papi_timeloop_x_power"] == 60
+
+    def test_instant_ranks_use_aggregate(self, tmp_path):
+        _three_instances(tmp_path, rank=0, values=("40", "50", "60"))
+        _three_instances(tmp_path, rank=1, values=("60", "70", "80"))
+        c = collect_papi(tmp_path, None, "max", _LOG, instant_events={POWER})
+        assert c.metrics["papi_timeloop_x_power"] == 70
+
+    def test_counts_csv_instant_is_per_rank_mean(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        from iops.papi.reader import COUNTS_CSV
+        test = _coll_test(tmp_path)
+        test.papi_events = lambda: [f"{POWER}=instant"]
+        _three_instances(test.execution_dir / PAPI_DIRNAME)
+        cfg = PapiProbeConfig(events=[f"{POWER}=instant"], event_names=["gpu_power"])
+        store_papi_metrics(test, SimpleNamespace(papi=cfg), logging.getLogger("t"))
+        assert test.metadata["metrics"]["papi_timeloop_gpu_power"] == 50
+        rows = list(csv.reader(open(test.execution_dir / COUNTS_CSV)))
+        row = next(r for r in rows if r[2] == POWER)
+        assert float(row[3]) == 50

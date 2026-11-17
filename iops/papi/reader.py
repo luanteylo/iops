@@ -4,7 +4,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
 from iops.papi.naming import metric_name, sanitize_name
 
@@ -23,6 +23,10 @@ class RankData:
     totals: Dict[str, Dict[str, float]] = field(default_factory=dict)
     # region name -> max number of instances over threads
     counts: Dict[str, int] = field(default_factory=dict)
+    # region name -> event key -> number of instances carrying it (all threads)
+    samples: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    # event key -> type from the file's event_definitions ("delta", "instant", ...)
+    event_types: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -31,6 +35,24 @@ class PapiCollection:
     ranks: List[RankData]
     ranks_reported: int
     skipped_files: List[Path]
+    # Configured events read at region end (fallback when a file gives no type)
+    instant_events: Set[str] = field(default_factory=set)
+
+
+def rank_value(rd: RankData, region: str, event: str, instant_events: Set[str]) -> float:
+    """Per-rank value of ``event`` in ``region``.
+
+    Counter (delta) events are summed over the region's instances. Instantaneous
+    events, read once at region end, are averaged over the instances that carry
+    them. An event is instantaneous when the file types it as anything but
+    "delta", or, without a type in the file, when ``instant_events`` has it.
+    """
+    total = rd.totals[region][event]
+    kind = rd.event_types.get(event)
+    instant = kind != "delta" if kind is not None else event_key(event) in instant_events
+    if not instant:
+        return total
+    return total / rd.samples[region][event]
 
 
 def _parse_number(value) -> Optional[Union[int, float]]:
@@ -70,6 +92,11 @@ def read_rank_file(path: Path) -> RankData:
 
     rank = path.stem[len("rank_"):]
     result = RankData(rank=rank)
+    definitions = data.get("event_definitions")
+    if isinstance(definitions, dict):
+        for ev, info in definitions.items():
+            if isinstance(info, dict) and isinstance(info.get("type"), str):
+                result.event_types[ev] = info["type"]
     for tid, thread in threads.items():
         regions = thread.get("regions") if isinstance(thread, dict) else None
         if not isinstance(regions, dict):
@@ -81,12 +108,14 @@ def read_rank_file(path: Path) -> RankData:
             name = region["name"]
             instances[name] = instances.get(name, 0) + 1
             totals = result.totals.setdefault(name, {})
+            samples = result.samples.setdefault(name, {})
             for key, raw in region.items():
                 if key in STRUCTURAL_KEYS:
                     continue
                 num = _parse_number(raw)
                 if num is not None:
                     totals[key] = totals.get(key, 0) + num
+                    samples[key] = samples.get(key, 0) + 1
         for name, n in instances.items():
             result.counts[name] = max(result.counts.get(name, 0), n)
     return result
@@ -111,6 +140,7 @@ def collect_papi(
     aggregate: str,
     logger,
     event_names: Optional[Dict[str, str]] = None,
+    instant_events: Optional[Set[str]] = None,
 ) -> Optional[PapiCollection]:
     """Read ``<papi_dir>/papi_hl_output/rank_*.json`` into IOPS metrics.
 
@@ -122,10 +152,13 @@ def collect_papi(
     sanitizing: when two sources map to the same name the first wins and a
     warning names both. ``event_names`` maps a configured event to its short
     name, which replaces the derived event part of the metric name; matching
-    ignores a ``=...`` qualifier on either side.
+    ignores a ``=...`` qualifier on either side. ``instant_events`` (event keys)
+    marks events read at region end when a rank file gives no type for them;
+    see ``rank_value``.
     """
     reduce_values = _REDUCERS[aggregate]
     short_of = {event_key(ev): name for ev, name in (event_names or {}).items()}
+    instant = {event_key(ev) for ev in (instant_events or set())}
     out_dir = Path(papi_dir) / HL_SUBDIR
     files = sorted(out_dir.glob(RANK_GLOB)) if out_dir.is_dir() else []
     if not files:
@@ -146,8 +179,8 @@ def collect_papi(
         ranks.append(rd)
         for region, events in rd.totals.items():
             dest = values.setdefault(region, {})
-            for ev, val in events.items():
-                dest.setdefault(ev, []).append(val)
+            for ev in events:
+                dest.setdefault(ev, []).append(rank_value(rd, region, ev, instant))
         for region, n in rd.counts.items():
             counts[region] = max(counts.get(region, 0), n)
 
@@ -196,5 +229,6 @@ def collect_papi(
 
     metrics[RANKS_REPORTED_METRIC] = len(ranks)
     return PapiCollection(
-        metrics=metrics, ranks=ranks, ranks_reported=len(ranks), skipped_files=skipped
+        metrics=metrics, ranks=ranks, ranks_reported=len(ranks), skipped_files=skipped,
+        instant_events=instant,
     )

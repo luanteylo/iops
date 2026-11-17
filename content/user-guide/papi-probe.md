@@ -89,7 +89,8 @@ Unknown keys under `papi` are an error.
 
 ### How ranks are combined
 
-- `aggregate` applies to **event metrics**. Within one rank, values are always summed over all threads and all instances of the region. Across ranks they are combined with `aggregate`.
+- `aggregate` applies to **event metrics**. Within one rank, counter events (instructions, cycles, energy) are summed over all threads and all instances of the region. Instantaneous events, which PAPI reads once at region end (an event written with `=instant`, such as power or temperature), are **averaged** over the instances instead, since adding up power readings means nothing. Across ranks, values are combined with `aggregate`.
+- An event counts as instantaneous when PAPI's rank file gives it a type other than `delta` in `event_definitions`, or, if the file has no type for it, when the configured event ends with `=instant`.
 - `mean` divides by the number of ranks that report that value, not by the total number of ranks.
 - `papi_<region>_count` (the number of instances of the region) **always uses `max`** over ranks, whatever `aggregate` is set to. Summing instance counts over ranks would multiply them by the rank count. Within a rank the count is the max over threads.
 - `papi_ranks_reported` counts the rank files that were read successfully. An invalid or truncated rank file (a rank killed while writing, a full quota) is skipped with one warning that names the file, and the other ranks are still combined. If every rank file is invalid, `papi_ranks_reported` is 0, no other PAPI metric is recorded, and `__iops_papi_counts.csv` holds only its header.
@@ -244,7 +245,7 @@ rank,region,event,value
 ```
 
 - Names are **raw** (as PAPI wrote them, not sanitized).
-- Values are summed over threads and instances within the rank.
+- Counter values are summed over threads and instances within the rank; instantaneous events (`=instant`) are their mean over the instances.
 - Regions filtered out by `regions` are still included.
 - The number of instances of each region is written as a row with `event` equal to `count`.
 

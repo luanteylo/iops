@@ -7,20 +7,25 @@ from typing import TYPE_CHECKING, Optional
 
 from iops.papi.config import papi_active
 from iops.papi.env import PAPI_DIRNAME
-from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi
+from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi, rank_value
 
 if TYPE_CHECKING:
     from iops.config.models import ProbesConfig
 
 
 def _write_counts_csv(path, collection) -> None:
-    """Write raw per-rank values (long format, raw names), one row at a time."""
+    """Write per-rank values (long format, raw names), one row at a time.
+
+    Counter events are summed over the region's instances; instantaneous events
+    are their per-rank mean (see ``rank_value``).
+    """
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["rank", "region", "event", "value"])
         for rd in collection.ranks:
             for region, events in rd.totals.items():
-                for event, value in events.items():
+                for event in events:
+                    value = rank_value(rd, region, event, collection.instant_events)
                     writer.writerow([rd.rank, region, event, value])
                 writer.writerow([rd.rank, region, "count", rd.counts.get(region, 0)])
 
@@ -42,7 +47,9 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
         # Pair short names with this test's events by position, so they still
         # match when the configured events are templates rendered per test.
         names = {ev: n for ev, n in zip(test.papi_events(), cfg.event_names) if n}
-        collection = collect_papi(papi_dir, cfg.regions, cfg.aggregate, logger, names)
+        # Fallback for files that do not type their events: "=instant" in the config.
+        instant = {ev for ev in test.papi_events() if ev.endswith("=instant")}
+        collection = collect_papi(papi_dir, cfg.regions, cfg.aggregate, logger, names, instant)
         if collection is None:
             logger.warning(
                 f"  [PAPI] No PAPI output found in {papi_dir / 'papi_hl_output'}. "
