@@ -16,7 +16,9 @@ from jinja2 import Environment, StrictUndefined, TemplateSyntaxError
 from jinja2.exceptions import UndefinedError
 
 from iops.deps import install_hint, is_available
-from iops.papi.config import papi_active, papi_section_present, parse_papi_config
+# Module import, not `from ... import`: iops.papi.config imports iops.config.models,
+# which loads this module, so importing iops.papi first would otherwise hit a cycle.
+import iops.papi.config as papi_config
 
 _log = logging.getLogger(__name__)
 
@@ -1150,7 +1152,7 @@ def _parse_to_config(data: Dict[str, Any], config_dir: Path) -> GenericBenchmark
             io_paths=probes_data.get("io_paths"),
             sampling_interval=probes_data.get("sampling_interval", 1.0),
             versions=_parse_version_probe(probes_data.get("versions")),
-            papi=parse_papi_config(probes_data.get("papi"), _log),
+            papi=papi_config.parse_papi_config(probes_data.get("papi"), _log),
         )
 
         # Warn if old fields are also present (new takes precedence)
@@ -2348,7 +2350,7 @@ def validate_yaml_config(config_path: Path, machine: Optional[str] = None) -> Li
 def _is_papi_metric(cfg: GenericBenchmarkConfig, name: str) -> bool:
     """True if ``name`` can be produced by the enabled PAPI probe."""
     probes = cfg.benchmark.probes
-    if not papi_active(probes) or not name.startswith("papi_"):
+    if not papi_config.papi_active(probes) or not name.startswith("papi_"):
         return False
     regions = probes.papi.regions
     if not regions:
@@ -2565,7 +2567,7 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
                 f"Reserved names: {sorted(_RESERVED_TEMPLATE_VARS)}"
             )
 
-    if "papi" in cfg.vars and papi_section_present(cfg.benchmark.probes):
+    if "papi" in cfg.vars and papi_config.papi_section_present(cfg.benchmark.probes):
         # {{ papi.env }} exists whenever the section is present, enabled or not.
         raise ConfigValidationError(
             "var 'papi' conflicts with the {{ papi.env }} template variable provided by "

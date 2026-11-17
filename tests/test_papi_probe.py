@@ -1389,3 +1389,25 @@ class TestPapiReport:
         gen, html = self._report(run_dir)
         assert "Hardware Counters" not in html
         assert gen._get_metrics() == ["papi_x"]
+
+
+# ============================================================================ #
+# Import order
+# ============================================================================ #
+
+class TestPapiImports:
+    """Each iops.papi module can be imported first, in a fresh interpreter."""
+
+    @pytest.mark.parametrize(
+        "module", ["config", "env", "naming", "reader", "collect", "preflight"]
+    )
+    def test_module_imports_first(self, module):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", f"import iops.papi.{module}"],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
