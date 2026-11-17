@@ -1411,3 +1411,52 @@ class TestPapiImports:
             text=True,
         )
         assert result.returncode == 0, result.stderr
+
+
+# ============================================================================ #
+# Short event names: config
+# ============================================================================ #
+
+NVML_ENERGY = "nvml:::NVIDIA_A100-PCIE-40GB:device_0:total_energy_consumption"
+
+
+class TestPapiShortNamesConfig:
+    def test_mapping_form_parses(self, sample_config_dict, tmp_path):
+        cfg = _load(sample_config_dict, tmp_path,
+                    {"events": {"gpu_energy": NVML_ENERGY, "ins": "PAPI_TOT_INS"}})
+        papi = cfg.benchmark.probes.papi
+        assert papi.events == [NVML_ENERGY, "PAPI_TOT_INS"]
+        assert papi.event_names == ["gpu_energy", "ins"]
+
+    def test_list_form_has_no_names(self, sample_config_dict, tmp_path):
+        cfg = _load(sample_config_dict, tmp_path, {"events": ["PAPI_TOT_INS"]})
+        assert cfg.benchmark.probes.papi.event_names == [None]
+
+    def test_short_name_invalid_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="GPU-energy"):
+            _load(sample_config_dict, tmp_path, {"events": {"GPU-energy": NVML_ENERGY}})
+
+    def test_short_name_count_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="instance count"):
+            _load(sample_config_dict, tmp_path, {"events": {"count": "PAPI_TOT_INS"}})
+
+    def test_short_name_non_string_key_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="invalid name"):
+            _load(sample_config_dict, tmp_path, {"events": {1: "PAPI_TOT_INS"}})
+
+    def test_mapping_duplicate_event_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="PAPI_TOT_INS"):
+            _load(sample_config_dict, tmp_path,
+                  {"events": {"a": "PAPI_TOT_INS", "b": "PAPI_TOT_INS"}})
+
+    def test_mapping_empty_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="events"):
+            _load(sample_config_dict, tmp_path, {"events": {}})
+
+    def test_mapping_blank_event_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="events.a"):
+            _load(sample_config_dict, tmp_path, {"events": {"a": "  "}})
+
+    def test_mapping_event_with_comma_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="comma"):
+            _load(sample_config_dict, tmp_path, {"events": {"a": "PAPI_TOT_INS,PAPI_TOT_CYC"}})

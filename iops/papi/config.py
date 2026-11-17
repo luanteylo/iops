@@ -14,6 +14,36 @@ ALLOWED_AGGREGATES = ("sum", "mean", "max", "min")
 _PATH = "benchmark.probes.papi"
 # Names are written unquoted into `export NAME=...` and `NAME=... cmd`.
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Short event names become the event part of metric names, so they must already be
+# valid there. "count" is taken by the instance-count metric papi_<region>_count.
+_EVENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_RESERVED_EVENT_NAMES = {"count"}
+
+
+def _named_events(mapping: dict) -> tuple:
+    """Parse the mapping form ``{short_name: "PAPI event"}`` into (events, names)."""
+    if not mapping:
+        raise ConfigValidationError(f"{_PATH}.events must not be empty")
+    events, names = [], []
+    for name, event in mapping.items():
+        if not isinstance(name, str) or not _EVENT_NAME_RE.match(name):
+            raise ConfigValidationError(
+                f"{_PATH}.events: invalid name {name!r}; short names must match "
+                f"[a-z][a-z0-9_]* (they become part of metric names)"
+            )
+        if name in _RESERVED_EVENT_NAMES:
+            raise ConfigValidationError(
+                f"{_PATH}.events: {name!r} cannot be used as a short name; "
+                f"papi_<region>_{name} is the region's instance count"
+            )
+        if not isinstance(event, str) or not event.strip():
+            raise ConfigValidationError(f"{_PATH}.events.{name} must be a PAPI event name")
+        event = event.strip()
+        if event in events:
+            raise ConfigValidationError(f"{_PATH}.events: {event!r} is listed more than once")
+        events.append(event)
+        names.append(name)
+    return events, names
 
 
 def _string_list(value: Any, key: str) -> list:
@@ -47,7 +77,11 @@ def parse_papi_config(data: Any, logger) -> Optional[PapiProbeConfig]:
 
     if data.get("events") is None:
         raise ConfigValidationError(f"{_PATH}.events is required")
-    events = _string_list(data["events"], "events")
+    if isinstance(data["events"], dict):
+        events, event_names = _named_events(data["events"])
+    else:
+        events = _string_list(data["events"], "events")
+        event_names = [None] * len(events)
     for event in events:
         if "," in event:
             raise ConfigValidationError(
@@ -93,6 +127,7 @@ def parse_papi_config(data: Any, logger) -> Optional[PapiProbeConfig]:
 
     return PapiProbeConfig(
         events=events, enabled=enabled, env=env, regions=regions, aggregate=aggregate,
+        event_names=event_names,
     )
 
 

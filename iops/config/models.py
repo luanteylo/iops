@@ -209,12 +209,16 @@ class PapiProbeConfig:
         env: Extra environment variables exported to the run (e.g. KOKKOS_TOOLS_LIBS).
         regions: Only report these regions (default: every region found).
         aggregate: How per-rank values are combined: sum, mean, max or min.
+        event_names: Short metric name for each entry of ``events`` (same order), or
+            None to derive the name from the PAPI event. Empty when built in code
+            without names.
     """
     events: List[str]
     enabled: bool = True
     env: Dict[str, str] = field(default_factory=dict)
     regions: Optional[List[str]] = None
     aggregate: Literal["sum", "mean", "max", "min"] = "sum"
+    event_names: List[Optional[str]] = field(default_factory=list)
 
 
 @dataclass
