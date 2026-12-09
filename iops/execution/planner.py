@@ -1739,7 +1739,7 @@ class BasePlanner(ABC, HasLogger):
         system_snapshot = probes.system_snapshot if probes else self.cfg.benchmark.collect_system_info
         version_probe = probes.versions if probes else None
 
-        from iops.papi.config import papi_active
+        from iops.config.models import papi_active
         papi = probes.papi if probes and papi_active(probes) else None
 
         # If no features enabled, return script unchanged

@@ -21,7 +21,7 @@ from iops.config.models import (
     ConfigValidationError,
     PapiProbeConfig,
 )
-from iops.papi.config import papi_section_present
+from iops.config.models import papi_section_present
 from iops.execution.constraints import (
     filter_execution_matrix,
     classify_constraints,

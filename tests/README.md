@@ -105,11 +105,11 @@ End-to-end workflows:
 - Result verification
 
 ### `test_papi_probe.py`
-PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. None needs PAPI: rank files are synthetic or come from `tests/fixtures/papi/`, and end-to-end runs use `tests/fixtures/papi/fake_papi_app.py`.
+PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. None needs PAPI: rank files are synthetic or come from `tests/fixtures/papi/`, and end-to-end runs use `tests/fixtures/papi/fake_papi_app.py`.
 
 | Class | Tests | What it covers |
 |-------|------:|----------------|
-| `TestPapiConfig` | 28 | `probes.papi` parsing and validation: keys, defaults, `enabled`, events, `env` rules (ignored and invalid variables), `regions`, `aggregate`, Bayesian `objective_metric` on PAPI metrics |
+| `TestPapiConfig` | 30 | `probes.papi` parsing and validation: keys, defaults, `enabled`, events (including duplicates), `env` rules (ignored and invalid variables), `regions`, `aggregate`, Bayesian `objective_metric` on PAPI metrics |
 | `TestPapiNaming` | 4 | Metric-name rules: lowercase, `PAPI_` prefix dropped, other characters replaced with `_` |
 | `TestPapiReader` | 13 | Rank-file reader: instances and threads summed, ranks combined, invalid files skipped, only `papi_hl_output/` read, region filter, name collisions, real PAPI fixture |
 | `TestPapiAggregate` | 13 | Combining ranks with `aggregate` (sum, mean, max, min), instance count as max, `papi_ranks_reported`, metric-name collisions |
@@ -121,7 +121,7 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. 
 | `TestPapiTemplatedEvents` | 5 | Events as Jinja templates rendered per test; rendered events that are empty or contain a comma are rejected |
 | `TestPapiCountsCsv` | 4 | Raw per-rank `__iops_papi_counts.csv` |
 | `TestPapiReport` | 12 | Run metadata registration, Hardware Counters report section, custom plots, parser-less runs |
-| `TestPapiImports` | 6 | Each `iops.papi` module can be imported first (no circular import) |
+| `TestPapiImports` | 5 | Each `iops.papi` module can be imported first (no circular import) |
 | `TestPapiShortNamesConfig` | 9 | Short event names: mapping form of `events` and its validation |
 | `TestPapiShortNames` | 10 | Short event names in metric names, paired with rendered events, full names kept in `PAPI_EVENTS` and the CSV |
 | `TestPapiInstantEvents` | 6 | Instantaneous events (`=instant`) averaged over region instances, counters still summed |
@@ -129,7 +129,7 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. 
 | `TestPapiOfficialConnectorNames` | 15 | Official Kokkos Tools connector names: `kokkosp_profile_region:` prefix removed from profile regions, kernels, copies and sections kept, bare and prefixed names in one file not merged, CSV region names |
 
 <details>
-<summary>All 187 tests</summary>
+<summary>All 188 tests</summary>
 
 **`TestPapiConfig`**
 
@@ -142,6 +142,8 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. 
 - `test_papi_events_empty_rejected`
 - `test_papi_event_blank_rejected`
 - `test_papi_event_with_comma_rejected`
+- `test_papi_event_duplicate_rejected`
+- `test_papi_event_duplicate_instant_rejected`
 - `test_papi_regions_empty_rejected`
 - `test_papi_aggregate_invalid_rejected`
 - `test_papi_aggregate_valid[sum]`
@@ -304,7 +306,6 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 187 tests in 18 classes. 
 
 **`TestPapiImports`**
 
-- `test_module_imports_first[config]`
 - `test_module_imports_first[env]`
 - `test_module_imports_first[naming]`
 - `test_module_imports_first[reader]`

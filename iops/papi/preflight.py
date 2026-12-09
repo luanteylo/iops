@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from iops.papi.config import papi_active
+from iops.config.models import papi_active
 
 PERF_EVENT_PARANOID_PATH = Path("/proc/sys/kernel/perf_event_paranoid")
 _HINT = "Run `papi_component_avail` and `papi_avail` to see what this system supports."

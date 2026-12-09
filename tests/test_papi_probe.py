@@ -7,7 +7,7 @@ import yaml
 
 from conftest import load_config
 from iops.config.models import ConfigValidationError
-from iops.papi.config import papi_active
+from iops.config.models import papi_active
 
 
 def _load(sample_config_dict, tmp_path, papi="__absent__", bayesian_objective=None):
@@ -79,6 +79,14 @@ class TestPapiConfig:
     def test_papi_event_with_comma_rejected(self, sample_config_dict, tmp_path):
         with pytest.raises(ConfigValidationError, match="comma"):
             _load(sample_config_dict, tmp_path, {"events": ["A,B"]})
+
+    def test_papi_event_duplicate_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="more than once"):
+            _load(sample_config_dict, tmp_path, {"events": ["PAPI_TOT_INS", "PAPI_TOT_INS"]})
+
+    def test_papi_event_duplicate_instant_rejected(self, sample_config_dict, tmp_path):
+        with pytest.raises(ConfigValidationError, match="more than once"):
+            _load(sample_config_dict, tmp_path, {"events": ["x:power", "x:power=instant"]})
 
     def test_papi_regions_empty_rejected(self, sample_config_dict, tmp_path):
         with pytest.raises(ConfigValidationError, match="regions"):
@@ -1401,7 +1409,7 @@ class TestPapiImports:
     """Each iops.papi module can be imported first, in a fresh interpreter."""
 
     @pytest.mark.parametrize(
-        "module", ["config", "env", "naming", "reader", "collect", "preflight"]
+        "module", ["env", "naming", "reader", "collect", "preflight"]
     )
     def test_module_imports_first(self, module):
         import subprocess

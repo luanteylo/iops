@@ -16,9 +16,7 @@ from jinja2 import Environment, StrictUndefined, TemplateSyntaxError
 from jinja2.exceptions import UndefinedError
 
 from iops.deps import install_hint, is_available
-# Module import, not `from ... import`: iops.papi.config imports iops.config.models,
-# which loads this module, so importing iops.papi first would otherwise hit a cycle.
-import iops.papi.config as papi_config
+from iops.papi.naming import event_key, sanitize_name
 
 _log = logging.getLogger(__name__)
 
@@ -59,6 +57,9 @@ from iops.config.models import (
     HookThreshold,
     HOOK_EVENTS,
     HOOK_OUTCOMES,
+    PapiProbeConfig,
+    papi_active,
+    papi_section_present,
 )
 
 # ----------------- Allowed Keys for Config Validation ----------------- #
@@ -79,6 +80,16 @@ ALLOWED_BENCHMARK_KEYS = {
 }
 
 ALLOWED_PROBES_KEYS = {"system_snapshot", "execution_index", "resource_sampling", "gpu_sampling", "io_sampling", "io_paths", "sampling_interval", "versions", "papi"}
+
+ALLOWED_PAPI_KEYS = {"enabled", "events", "env", "regions", "aggregate"}
+PAPI_IGNORED_ENV_VARS = ("PAPI_EVENTS", "PAPI_OUTPUT_DIRECTORY")
+PAPI_AGGREGATES = ("sum", "mean", "max", "min")
+# probes.papi.env names are written unquoted into `export NAME=...` and `NAME=... cmd`.
+_PAPI_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Short event names become the event part of metric names, so they must already be
+# valid there. "count" is taken by the instance-count metric papi_<region>_count.
+_PAPI_EVENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_PAPI_RESERVED_EVENT_NAMES = {"count"}
 
 ALLOWED_SLURM_OPTIONS_KEYS = {"commands", "poll_interval", "allocation"}
 ALLOWED_SLURM_COMMANDS_KEYS = {"submit", "status", "info", "cancel"}
@@ -1152,7 +1163,7 @@ def _parse_to_config(data: Dict[str, Any], config_dir: Path) -> GenericBenchmark
             io_paths=probes_data.get("io_paths"),
             sampling_interval=probes_data.get("sampling_interval", 1.0),
             versions=_parse_version_probe(probes_data.get("versions")),
-            papi=papi_config.parse_papi_config(probes_data.get("papi"), _log),
+            papi=_parse_papi_probe(probes_data.get("papi"), _log),
         )
 
         # Warn if old fields are also present (new takes precedence)
@@ -1890,6 +1901,124 @@ def _parse_version_probe(versions_data: Any) -> Optional[Dict[str, str]]:
     return parsed
 
 
+def _parse_papi_string_list(value: Any, key: str) -> List[str]:
+    """Validate a non-empty list of non-blank strings under ``probes.papi``."""
+    path = f"benchmark.probes.papi.{key}"
+    if not isinstance(value, list) or not value:
+        raise ConfigValidationError(f"{path} must be a non-empty list of strings")
+    out = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigValidationError(f"{path} entries must be non-blank strings, got {item!r}")
+        out.append(item.strip())
+    return out
+
+
+def _parse_papi_named_events(mapping: dict) -> Tuple[List[str], List[Optional[str]]]:
+    """Parse the mapping form ``{short_name: "PAPI event"}`` into (events, names)."""
+    path = "benchmark.probes.papi.events"
+    if not mapping:
+        raise ConfigValidationError(f"{path} must not be empty")
+    events, names = [], []
+    for name, event in mapping.items():
+        if not isinstance(name, str) or not _PAPI_EVENT_NAME_RE.match(name):
+            raise ConfigValidationError(
+                f"{path}: invalid name {name!r}; short names must match "
+                f"[a-z][a-z0-9_]* (they become part of metric names)"
+            )
+        if name in _PAPI_RESERVED_EVENT_NAMES:
+            raise ConfigValidationError(
+                f"{path}: {name!r} cannot be used as a short name; "
+                f"papi_<region>_{name} is the region's instance count"
+            )
+        if not isinstance(event, str) or not event.strip():
+            raise ConfigValidationError(f"{path}.{name} must be a PAPI event name")
+        events.append(event.strip())
+        names.append(name)
+    return events, names
+
+
+def _parse_papi_probe(data: Any, logger) -> Optional[PapiProbeConfig]:
+    """
+    Validate and normalize the ``benchmark.probes.papi`` section.
+
+    Returns None when the section is absent or null.
+    """
+    path = "benchmark.probes.papi"
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ConfigValidationError(f"{path} must be a mapping, got {type(data).__name__}")
+
+    key_errors = _validate_allowed_keys(data, ALLOWED_PAPI_KEYS, path)
+    if key_errors:
+        raise ConfigValidationError("\n".join(key_errors))
+
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigValidationError(f"{path}.enabled must be a boolean, got {enabled!r}")
+
+    if data.get("events") is None:
+        raise ConfigValidationError(f"{path}.events is required")
+    if isinstance(data["events"], dict):
+        events, event_names = _parse_papi_named_events(data["events"])
+    else:
+        events = _parse_papi_string_list(data["events"], "events")
+        event_names = [None] * len(events)
+    seen = set()
+    for event in events:
+        if "," in event:
+            raise ConfigValidationError(
+                f"{path}.events entry {event!r} contains a comma; list one event per "
+                f"entry (IOPS joins them into the comma-separated PAPI_EVENTS)"
+            )
+        # "x" and "x=instant" are the same PAPI event.
+        if event_key(event) in seen:
+            raise ConfigValidationError(f"{path}.events: {event!r} is listed more than once")
+        seen.add(event_key(event))
+
+    regions = None
+    if data.get("regions") is not None:
+        regions = _parse_papi_string_list(data["regions"], "regions")
+
+    aggregate = data.get("aggregate", "sum")
+    if aggregate not in PAPI_AGGREGATES:
+        raise ConfigValidationError(
+            f"{path}.aggregate must be one of {list(PAPI_AGGREGATES)}, got {aggregate!r}"
+        )
+
+    env_raw = data.get("env")
+    if env_raw is None:
+        env_raw = {}
+    if not isinstance(env_raw, dict):
+        raise ConfigValidationError(f"{path}.env must be a mapping of variable name to value")
+    env = {}
+    for name, value in env_raw.items():
+        name = str(name)
+        if not _PAPI_ENV_NAME_RE.match(name):
+            raise ConfigValidationError(
+                f"{path}.env: invalid variable name {name!r}; names must match "
+                f"[A-Za-z_][A-Za-z0-9_]*"
+            )
+        if value is None:
+            raise ConfigValidationError(
+                f"{path}.env.{name} has no value; give a value or remove the entry"
+            )
+        if name in PAPI_IGNORED_ENV_VARS:
+            if logger:
+                logger.warning(
+                    f"{path}.env: ignoring {name}; IOPS sets it itself "
+                    f"(events come from {path}.events, output goes to the execution directory)"
+                )
+            continue
+        env[name] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+    return PapiProbeConfig(
+        events=events, enabled=enabled, env=env, regions=regions, aggregate=aggregate,
+        event_names=event_names,
+    )
+
+
 def _parse_gallery_config(data: Any) -> GalleryConfig:
     """Parse and validate the ``reporting.gallery`` section."""
     if not isinstance(data, dict):
@@ -2350,12 +2479,11 @@ def validate_yaml_config(config_path: Path, machine: Optional[str] = None) -> Li
 def _is_papi_metric(cfg: GenericBenchmarkConfig, name: str) -> bool:
     """True if ``name`` can be produced by the enabled PAPI probe."""
     probes = cfg.benchmark.probes
-    if not papi_config.papi_active(probes) or not name.startswith("papi_"):
+    if not papi_active(probes) or not name.startswith("papi_"):
         return False
     regions = probes.papi.regions
     if not regions:
         return True
-    from iops.papi.naming import sanitize_name
     return name == "papi_ranks_reported" or any(
         name.startswith(f"papi_{sanitize_name(r)}_") for r in regions
     )
@@ -2567,7 +2695,7 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
                 f"Reserved names: {sorted(_RESERVED_TEMPLATE_VARS)}"
             )
 
-    if "papi" in cfg.vars and papi_config.papi_section_present(cfg.benchmark.probes):
+    if "papi" in cfg.vars and papi_section_present(cfg.benchmark.probes):
         # {{ papi.env }} exists whenever the section is present, enabled or not.
         raise ConfigValidationError(
             "var 'papi' conflicts with the {{ papi.env }} template variable provided by "

@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 from typing import TYPE_CHECKING, Optional
 
-from iops.papi.config import papi_active
+from iops.config.models import papi_active
 from iops.papi.env import PAPI_DIRNAME
 from iops.papi.naming import INSTANT_SUFFIX
 from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi, rank_value

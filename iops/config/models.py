@@ -268,6 +268,17 @@ class ProbesConfig:
     papi: Optional[PapiProbeConfig] = None     # PAPI hardware counters (opt-in)
 
 
+def papi_section_present(probes: Optional[ProbesConfig]) -> bool:
+    """True when a ``probes.papi`` section is configured, enabled or not."""
+    return isinstance(getattr(probes, "papi", None), PapiProbeConfig)
+
+
+def papi_active(probes: Optional[ProbesConfig]) -> bool:
+    """True when the PAPI probe is configured and enabled."""
+    papi = getattr(probes, "papi", None)
+    return isinstance(papi, PapiProbeConfig) and papi.enabled is True
+
+
 @dataclass
 class BenchmarkConfig:
     name: str

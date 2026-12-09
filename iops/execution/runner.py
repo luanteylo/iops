@@ -12,7 +12,7 @@ from iops.results.status_rollup import StatusRollup, exec_key_for
 from iops.fileutils import atomic_write_json
 from iops.reporting.config_template import serialize_reporting_config, save_report_config_template
 from iops.papi.collect import cache_entry_matches
-from iops.papi.config import papi_active
+from iops.config.models import papi_active
 
 from typing import Optional, List, Set, Dict, Any, Iterable
 from pathlib import Path
