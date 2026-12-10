@@ -691,7 +691,7 @@ class TestPapiEndToEnd:
         config_file.write_text(yaml.dump(cfg))
         config = load_config(config_file)
         if preflight:
-            from iops.papi.preflight import check_papi_compatibility
+            from iops.config.loader import check_papi_compatibility
             check_papi_compatibility(config, logging.getLogger("papi_e2e"))
         base = Path(config.benchmark.workdir).parent
         args = Mock()
@@ -950,7 +950,7 @@ class TestPapiPreflight:
         monkeypatch.setenv("STUB_PAPI_EVENTS", "PAPI_TOT_INS PAPI_TOT_CYC")
         monkeypatch.setenv("STUB_PAPI_NATIVE", "")
         monkeypatch.delenv("KOKKOS_TOOLS_LIBS", raising=False)
-        import iops.papi.preflight as pf
+        import iops.config.loader as pf
         paranoid = tmp_path / "paranoid"
         paranoid.write_text("2\n")
         monkeypatch.setattr(pf, "PERF_EVENT_PARANOID_PATH", paranoid)
@@ -966,7 +966,7 @@ class TestPapiPreflight:
         return cfg
 
     def _run(self, cfg, caplog):
-        from iops.papi.preflight import check_papi_compatibility
+        from iops.config.loader import check_papi_compatibility
         logger = logging.getLogger("papi_preflight_test")
         with caplog.at_level(logging.INFO, logger=logger.name):
             check_papi_compatibility(cfg, logger)
@@ -1044,7 +1044,7 @@ class TestPapiPreflight:
         assert "takes precedence" not in msg
 
     def test_paranoid_3_warns(self, stubs, sample_config_dict, tmp_path, monkeypatch, caplog):
-        import iops.papi.preflight as pf
+        import iops.config.loader as pf
         pf.PERF_EVENT_PARANOID_PATH.write_text("3\n")
         cfg = self._cfg(sample_config_dict, tmp_path)
         warns = self._run(cfg, caplog)
@@ -1079,7 +1079,7 @@ class TestPapiPreflight:
         assert len(warns) == 1 and "BAD_ONE" in warns[0].message
 
     def test_slurm_skips_paranoid(self, stubs, sample_config_dict, tmp_path, caplog):
-        import iops.papi.preflight as pf
+        import iops.config.loader as pf
         pf.PERF_EVENT_PARANOID_PATH.write_text("3\n")
         cfg = self._cfg(sample_config_dict, tmp_path, executor="slurm")
         assert self._run(cfg, caplog) == []
@@ -1165,7 +1165,7 @@ class TestPapiTemplatedEvents:
             self, sample_config_dict, tmp_path, monkeypatch):
         cfg = _load(sample_config_dict, tmp_path, papi={"events": ["{{ ev }}"]})
         cfg.benchmark.executor = "slurm"
-        import iops.papi.preflight as pf
+        import iops.config.loader as pf
         calls = []
         monkeypatch.setattr(pf.subprocess, "run", lambda *a, **k: calls.append(a))
         pf.check_papi_compatibility(cfg, logging.getLogger("papi_t9"))
@@ -1409,7 +1409,7 @@ class TestPapiImports:
     """Each iops.papi module can be imported first, in a fresh interpreter."""
 
     @pytest.mark.parametrize(
-        "module", ["env", "naming", "reader", "collect", "preflight"]
+        "module", ["env", "naming", "reader", "collect"]
     )
     def test_module_imports_first(self, module):
         import subprocess

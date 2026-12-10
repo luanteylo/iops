@@ -310,7 +310,6 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. 
 - `test_module_imports_first[naming]`
 - `test_module_imports_first[reader]`
 - `test_module_imports_first[collect]`
-- `test_module_imports_first[preflight]`
 
 **`TestPapiShortNamesConfig`**
 

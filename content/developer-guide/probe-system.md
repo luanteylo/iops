@@ -338,7 +338,7 @@ The opt-in PAPI probe (`benchmark.probes.papi`, user documentation in [PAPI Hard
 | Stage | Code | What happens |
 |-------|------|--------------|
 | Config load | `iops/config/loader.py` (`_parse_papi_probe`) | Parses and validates `probes.papi`; ignores `PAPI_EVENTS` and `PAPI_OUTPUT_DIRECTORY` in `env` with a warning; rejects a var named `papi`; accepts `papi_*` as a Bayesian `objective_metric` |
-| Pre-flight | `iops/papi/preflight.py` | Checks PAPI tools, events, the connector path and `perf_event_paranoid`; disables the probe only for `executor: local` |
+| Pre-flight | `iops/config/loader.py` (`check_papi_compatibility`) | Checks PAPI tools, events, the connector path and `perf_event_paranoid`; disables the probe only for `executor: local` |
 | Matrix | `iops/execution/matrix.py` | `ExecutionInstance.papi_events()` renders events per test, `papi_env()` builds the environment, `{{ papi.env }}` is added to the render context |
 | Script injection | `iops/execution/planner.py` | Writes `__iops_runtime_papi.sh` and sources it right after the shebang and `#SBATCH` lines |
 | Collection | `iops/papi/collect.py`, `iops/papi/reader.py`, `iops/execution/executors.py` | After a SUCCEEDED test, reads `<execution_dir>/__iops_papi/papi_hl_output/rank_*.json`, merges metrics into `test.metadata["metrics"]`, writes `__iops_papi_counts.csv` |
