@@ -56,6 +56,32 @@ class TestPapiConfig:
         assert cfg.benchmark.probes.papi is not None
         assert papi_active(cfg.benchmark.probes) is False
 
+    @pytest.mark.parametrize("executor", ["local", "slurm"])
+    def test_papi_non_bash_script_rejected(self, sample_config_dict, tmp_path, executor):
+        sample_config_dict["benchmark"]["executor"] = executor
+        sample_config_dict["scripts"][0]["script_template"] = "#!/bin/sh\necho hi\n"
+        with pytest.raises(ConfigValidationError) as exc:
+            _load(sample_config_dict, tmp_path, {"events": ["PAPI_TOT_INS"]})
+        msg = str(exc.value)
+        assert "requires bash" in msg
+        assert sample_config_dict["scripts"][0]["name"] in msg
+        assert "probes.papi.enabled: false" in msg
+
+    def test_papi_non_bash_script_ok_when_disabled(self, sample_config_dict, tmp_path):
+        sample_config_dict["scripts"][0]["script_template"] = "#!/bin/sh\necho hi\n"
+        cfg = _load(sample_config_dict, tmp_path,
+                    {"enabled": False, "events": ["PAPI_TOT_INS"]})
+        assert papi_active(cfg.benchmark.probes) is False
+
+    def test_papi_non_bash_script_reported_by_check(self, sample_config_dict, tmp_path):
+        from iops.config.loader import validate_yaml_config
+        sample_config_dict["benchmark"]["probes"] = {"papi": {"events": ["PAPI_TOT_INS"]}}
+        sample_config_dict["scripts"][0]["script_template"] = "#!/bin/sh\necho hi\n"
+        config_file = tmp_path / "check.yaml"
+        config_file.write_text(yaml.dump(sample_config_dict))
+        errors = validate_yaml_config(config_file)
+        assert any("requires bash" in e for e in errors), errors
+
     def test_papi_null_is_absent(self, sample_config_dict, tmp_path):
         cfg = _load(sample_config_dict, tmp_path, None)
         assert cfg.benchmark.probes.papi is None
@@ -578,6 +604,25 @@ class TestPapiCollection:
         assert test.metadata["__papi"]["skipped_files"] == []
         assert test.metadata["__papi"]["events"] == ["PAPI_TOT_CYC"]
 
+    def test_nothing_missing_when_all_reported(self, tmp_path):
+        test = _coll_test(tmp_path)
+        _write_two_ranks(test)
+        store_papi_metrics(test, _probes(), logging.getLogger("t"))
+        assert test.metadata["__papi"]["missing_events"] == []
+        assert test.metadata["__papi"]["missing_regions"] == []
+
+    def test_missing_events_and_regions_recorded(self, tmp_path):
+        from iops.config.models import PapiProbeConfig
+        test = _coll_test(tmp_path)
+        test.papi_events = lambda: ["PAPI_TOT_CYC", "PAPI_TOT_INS=instant"]
+        _write_two_ranks(test)
+        probes = SimpleNamespace(papi=PapiProbeConfig(
+            events=["PAPI_TOT_CYC", "PAPI_TOT_INS=instant"],
+            regions=["TimeLoop", "Solve"]))
+        store_papi_metrics(test, probes, logging.getLogger("t"))
+        assert test.metadata["__papi"]["missing_events"] == ["PAPI_TOT_INS=instant"]
+        assert test.metadata["__papi"]["missing_regions"] == ["Solve"]
+
     def test_cache_entry_matches(self):
         from iops.papi.collect import cache_entry_matches
         test = SimpleNamespace(papi_events=lambda: ["PAPI_TOT_CYC"])
@@ -650,7 +695,8 @@ RANKS, ITERS = 2, 3
 class TestPapiEndToEnd:
     def _run(self, tmp_path, mode_args="", bayesian=False, env=None,
              events=("PAPI_TOT_CYC", "PAPI_TOT_INS"), papi_extra=None, bench_extra=None,
-             command=None, use_cache=False, dry=False, preflight=False, results="results"):
+             command=None, use_cache=False, dry=False, preflight=False, results="results",
+             objective="papi_timeloop_tot_cyc"):
         workdir = tmp_path / "workdir"
         workdir.mkdir(exist_ok=True)
         papi = None if events is None else {
@@ -682,7 +728,7 @@ class TestPapiEndToEnd:
         if bayesian:
             cfg["benchmark"]["search_method"] = "bayesian"
             cfg["benchmark"]["bayesian_config"] = {
-                "objective_metric": "papi_timeloop_tot_cyc",
+                "objective_metric": objective,
                 "objective": "maximize",
                 "n_iterations": 3,
                 "n_initial_points": 2,
@@ -697,6 +743,7 @@ class TestPapiEndToEnd:
         args = Mock()
         args.use_cache = use_cache
         args.cache_only = False
+        args.fail_fast = False
         args.log_level = "INFO"
         args.max_core_hours = None
         args.config_file = None
@@ -767,19 +814,152 @@ class TestPapiEndToEnd:
         assert len(list(run_dir.rglob("ok.txt"))) == 2
         assert not list(run_dir.rglob("__iops_runtime_papi.sh"))
 
-    def test_local_preflight_disable_keeps_papi_env(self, tmp_path, monkeypatch):
+    def test_local_preflight_without_papi_stops_before_any_test(self, tmp_path, monkeypatch):
         import os
         path = os.pathsep.join(
             d for d in os.environ["PATH"].split(os.pathsep)
             if d and not (Path(d) / "papi_avail").exists()
         )
         monkeypatch.setenv("PATH", path)
-        rows = self._run(
-            tmp_path, preflight=True,
-            command="{{ papi.env }} echo ok > {{ execution_dir }}/ok.txt")
-        assert self.config.benchmark.probes.papi.enabled is False
+        with pytest.raises(ConfigValidationError, match="papi_avail not found"):
+            self._run(
+                tmp_path, preflight=True,
+                command="{{ papi.env }} echo ok > {{ execution_dir }}/ok.txt")
+        assert not list((tmp_path / "workdir").rglob("ok.txt"))
+
+    # -- the first test that ran must carry the expected results --
+
+    def _assert_stopped_after_first(self, rows, caplog, *expected):
+        assert self.runner.stop_reason == "missing_results"
+        assert self.runner._run_outcome(crashed=False) == "missing_results"
+        assert len(rows) == 1
+        errors = " ".join(r.getMessage() for r in caplog.records
+                          if r.levelno >= logging.ERROR)
+        for text in expected:
+            assert text in errors
+
+    def test_no_papi_output_stops_after_first_test(self, tmp_path, caplog):
+        with caplog.at_level(logging.ERROR):
+            rows = self._run(tmp_path, command="echo ok > {{ execution_dir }}/ok.txt")
+        self._assert_stopped_after_first(rows, caplog, "no counters collected",
+                                         "probes.papi.enabled: false")
+
+    def test_dropped_event_stops_after_first_test(self, tmp_path, caplog):
+        with caplog.at_level(logging.ERROR):
+            rows = self._run(tmp_path, mode_args="--drop PAPI_TOT_INS")
+        self._assert_stopped_after_first(rows, caplog, "['PAPI_TOT_INS'] were not counted")
+
+    def test_missing_region_stops_after_first_test(self, tmp_path, caplog):
+        with caplog.at_level(logging.ERROR):
+            rows = self._run(tmp_path, papi_extra={"regions": ["TimeLoop", "Nope"]})
+        self._assert_stopped_after_first(rows, caplog, "['Nope']")
+
+    def test_missing_bayesian_objective_stops_after_first_test(self, tmp_path, caplog):
+        # The name passes load (no regions), but the application never reports it.
+        with caplog.at_level(logging.ERROR):
+            rows = self._run(tmp_path, bayesian=True, objective="papi_nope_tot_cyc")
+        self._assert_stopped_after_first(rows, caplog, "'papi_nope_tot_cyc'",
+                                         "papi_timeloop_tot_cyc")
+
+    def test_complete_results_do_not_stop(self, tmp_path):
+        rows = self._run(tmp_path, papi_extra={"regions": ["TimeLoop"]})
+        assert self.runner.stop_reason is None
         assert len(rows) == 2
-        assert len(list(Path(self.config.benchmark.workdir).rglob("ok.txt"))) == 2
+
+    def test_failed_first_test_is_not_checked(self, tmp_path):
+        # Only a test that succeeded says anything about the results.
+        rows = self._run(tmp_path, command=(
+            "{% if size == 1 %}exit 1{% else %}" + sys.executable + " " + str(FAKE_APP)
+            + " --ranks 1 --iters 1{% endif %}"))
+        assert self.runner.stop_reason is None
+        assert len(rows) == 2
+
+    def test_cached_first_test_is_not_checked(self, tmp_path, caplog):
+        self._run(tmp_path, results="r1")
+        # Cache hits are skipped; the check runs on the first executed test.
+        with caplog.at_level(logging.ERROR):
+            rows = self._run(tmp_path, use_cache=True, results="r2",
+                             bench_extra={"repetitions": 2},
+                             mode_args="--drop PAPI_TOT_INS")
+        assert self.runner.cache_hits == 2
+        assert self.runner.stop_reason == "missing_results"
+        assert len(rows) == 3
+
+    def test_parallel_run_stops(self, tmp_path):
+        rows = self._run(tmp_path, bench_extra={"parallel": 2},
+                         command="echo ok > {{ execution_dir }}/ok.txt")
+        assert self.runner.stop_reason == "missing_results"
+        assert 1 <= len(rows) <= 2
+
+    def test_stop_cancels_submitted_jobs(self, tmp_path, monkeypatch):
+        calls = []
+        monkeypatch.setattr(IOPSRunner, "_cleanup_remaining_jobs",
+                            lambda self: calls.append(1))
+        self._run(tmp_path, command="echo ok > {{ execution_dir }}/ok.txt")
+        # Once when the check stops the run, once more at the end of run().
+        assert len(calls) == 2
+
+    def test_cli_run_missing_counters_exits_nonzero(self, tmp_path):
+        import os
+        import subprocess
+        workdir = tmp_path / "workdir"
+        workdir.mkdir()
+        cfg = {
+            "benchmark": {"name": "papi cli", "workdir": str(workdir), "executor": "local",
+                          "probes": {"papi": {"events": ["PAPI_TOT_CYC"]}}},
+            "vars": {"size": {"type": "int", "sweep": {"mode": "list", "values": [1, 2]}}},
+            "command": {"template": "echo ok > {{ execution_dir }}/ok.txt"},
+            "scripts": [{"name": "app",
+                         "script_template": "#!/bin/bash\n{{ command.template }}\n"}],
+            "output": {"sink": {"type": "csv", "path": str(workdir / "results.csv")}},
+        }
+        config_file = tmp_path / "cli.yaml"
+        config_file.write_text(yaml.dump(cfg))
+        # papi_avail stub so the local pre-flight passes and the runtime check acts.
+        stub = tmp_path / "bin"
+        stub.mkdir()
+        (stub / "papi_avail").write_text("#!/bin/bash\nexit 0\n")
+        (stub / "papi_avail").chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
+               "IOPS_NO_RUN_REGISTRY": "1"}
+        env.pop("KOKKOS_TOOLS_LIBS", None)
+        result = subprocess.run(
+            [sys.executable, "-m", "iops.main", "run", str(config_file)],
+            capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120,
+        )
+        out = result.stdout + result.stderr
+        assert result.returncode == 1, out
+        assert "did not produce the results" in out
+        assert len(list(workdir.rglob("ok.txt"))) == 1
+
+    def test_cli_run_without_papi_exits_nonzero(self, tmp_path):
+        import os
+        import subprocess
+        workdir = tmp_path / "workdir"
+        workdir.mkdir()
+        cfg = {
+            "benchmark": {"name": "papi cli", "workdir": str(workdir), "executor": "local",
+                          "probes": {"papi": {"events": ["PAPI_TOT_CYC"]}}},
+            "vars": {"size": {"type": "int", "sweep": {"mode": "list", "values": [1]}}},
+            "command": {"template": "echo ok > {{ execution_dir }}/ok.txt"},
+            "scripts": [{"name": "app",
+                         "script_template": "#!/bin/bash\n{{ command.template }}\n"}],
+            "output": {"sink": {"type": "csv", "path": str(workdir / "results.csv")}},
+        }
+        config_file = tmp_path / "cli.yaml"
+        config_file.write_text(yaml.dump(cfg))
+        path = os.pathsep.join(
+            d for d in os.environ["PATH"].split(os.pathsep)
+            if d and not (Path(d) / "papi_avail").exists()
+        )
+        env = {**os.environ, "PATH": path, "IOPS_NO_RUN_REGISTRY": "1"}
+        result = subprocess.run(
+            [sys.executable, "-m", "iops.main", "run", str(config_file)],
+            capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "papi_avail not found" in result.stdout + result.stderr
+        assert not list(workdir.rglob("ok.txt"))
 
     # -- I1: cache entries must carry counters for the current events --
 
@@ -977,27 +1157,29 @@ class TestPapiPreflight:
         assert self._run(cfg, caplog) == []
         assert cfg.benchmark.probes.papi.enabled
 
-    def test_missing_papi_avail_disables_local(self, stubs, sample_config_dict, tmp_path,
-                                               monkeypatch, caplog):
+    def test_missing_papi_avail_stops_local(self, stubs, sample_config_dict, tmp_path,
+                                            monkeypatch, caplog):
         empty = tmp_path / "empty"
         empty.mkdir()
         monkeypatch.setenv("PATH", str(empty))
         cfg = self._cfg(sample_config_dict, tmp_path)
-        warns = self._run(cfg, caplog)
-        assert not cfg.benchmark.probes.papi.enabled
-        assert len(warns) == 1
-        assert "papi_avail" in warns[0].message and "papi_component_avail" in warns[0].message
-        assert "enabled: false" not in warns[0].message
+        with pytest.raises(ConfigValidationError) as exc:
+            self._run(cfg, caplog)
+        msg = str(exc.value)
+        assert "papi_avail not found in PATH" in msg
+        assert "papi_component_avail" in msg
+        assert "probes.papi.enabled: false" in msg
+        # The probe is not silently turned off.
+        assert cfg.benchmark.probes.papi.enabled
 
-    def test_unknown_event_disables_local_single_warning(self, stubs, sample_config_dict,
-                                                         tmp_path, caplog):
+    def test_unknown_event_stops_local(self, stubs, sample_config_dict, tmp_path, caplog):
         cfg = self._cfg(sample_config_dict, tmp_path,
                         events=["PAPI_TOT_INS", "BAD_ONE", "BAD_TWO"])
-        warns = self._run(cfg, caplog)
-        assert not cfg.benchmark.probes.papi.enabled
-        assert len(warns) == 1
-        assert "BAD_ONE" in warns[0].message and "BAD_TWO" in warns[0].message
-        assert "papi_component_avail" in warns[0].message
+        with pytest.raises(ConfigValidationError) as exc:
+            self._run(cfg, caplog)
+        msg = str(exc.value)
+        assert "BAD_ONE" in msg and "BAD_TWO" in msg and "PAPI_TOT_INS" not in msg
+        assert "papi_component_avail" in msg
 
     def test_native_event_is_accepted(self, stubs, sample_config_dict, tmp_path,
                                       monkeypatch, caplog):
@@ -1016,12 +1198,24 @@ class TestPapiPreflight:
         assert self._run(cfg, caplog) == []
         assert cfg.benchmark.probes.papi.enabled
 
-    def test_missing_connector_disables_local(self, stubs, sample_config_dict, tmp_path, caplog):
+    def test_missing_connector_stops_local(self, stubs, sample_config_dict, tmp_path, caplog):
         cfg = self._cfg(sample_config_dict, tmp_path,
                         env={"KOKKOS_TOOLS_LIBS": str(tmp_path / "nope.so")})
-        warns = self._run(cfg, caplog)
-        assert not cfg.benchmark.probes.papi.enabled
-        assert len(warns) == 1 and "KOKKOS_TOOLS_LIBS" in warns[0].message
+        with pytest.raises(ConfigValidationError, match="KOKKOS_TOOLS_LIBS file does not exist"):
+            self._run(cfg, caplog)
+
+    def test_local_failures_listed_in_one_error_after_warnings(
+            self, stubs, sample_config_dict, tmp_path, monkeypatch, caplog):
+        monkeypatch.setenv("KOKKOS_TOOLS_LIBS", "/somewhere/else.so")
+        cfg = self._cfg(sample_config_dict, tmp_path, events=["BAD_ONE"],
+                        env={"KOKKOS_TOOLS_LIBS": str(tmp_path / "nope.so")})
+        with pytest.raises(ConfigValidationError) as exc:
+            self._run(cfg, caplog)
+        msg = str(exc.value)
+        assert "BAD_ONE" in msg and "nope.so" in msg
+        # Warnings are still logged before the run stops.
+        assert any("already set in the submission environment" in r.message
+                   for r in caplog.records)
 
     def test_existing_connector_ok(self, stubs, sample_config_dict, tmp_path, caplog):
         lib = tmp_path / "libkp.so"
@@ -1051,14 +1245,6 @@ class TestPapiPreflight:
         assert cfg.benchmark.probes.papi.enabled
         assert len(warns) == 1 and "perf_event_paranoid" in warns[0].message
         assert "papi_component_avail" in warns[0].message
-
-    def test_non_bash_disables(self, stubs, sample_config_dict, tmp_path, caplog):
-        cfg = self._cfg(sample_config_dict, tmp_path)
-        cfg.scripts[0].script_template = "#!/bin/sh\necho hi\n"
-        warns = self._run(cfg, caplog)
-        assert not cfg.benchmark.probes.papi.enabled
-        assert len(warns) == 1
-        assert "papi_avail" in warns[0].message
 
     def test_slurm_preflight_never_disables(self, stubs, sample_config_dict, tmp_path,
                                             monkeypatch, caplog):
@@ -1091,8 +1277,8 @@ class TestPapiPreflight:
             raise subprocess.TimeoutExpired(a[0], 10)
         monkeypatch.setattr(subprocess, "run", boom)
         cfg = self._cfg(sample_config_dict, tmp_path)
-        self._run(cfg, caplog)
-        assert not cfg.benchmark.probes.papi.enabled
+        with pytest.raises(ConfigValidationError, match="unknown to papi_avail"):
+            self._run(cfg, caplog)
 
     def test_probe_absent_runs_no_subprocess(self, stubs, sample_config_dict, tmp_path,
                                              monkeypatch, caplog):
@@ -1287,6 +1473,7 @@ class TestPapiReport:
         args.use_cache = use_cache
         args.config_file = None
         args.cache_only = False
+        args.fail_fast = False
         args.log_level = "INFO"
         args.max_core_hours = None
         IOPSRunner(config, args).run()

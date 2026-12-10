@@ -264,7 +264,7 @@ All fields below go under `benchmark.bayesian_config`:
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `objective_metric` | *(required)* | Metric name to optimize. Must match a metric defined in `scripts[].parser.metrics`. |
+| `objective_metric` | *(required)* | Metric name to optimize. Must match a metric defined in `scripts[].parser.metrics` (or a `papi_*` metric, see the [PAPI guide](/iops/user-guide/papi-probe/)). If the first test that runs and succeeds has no value for it, the run stops: the optimizer would learn nothing from the rest. |
 | `objective` | `"minimize"` | Optimization direction: `"minimize"` or `"maximize"`. |
 | `n_iterations` | `20` | Total number of configurations to evaluate. |
 | `n_initial_points` | `5` | Number of random samples before guided search begins. Must be less than `n_iterations`. |

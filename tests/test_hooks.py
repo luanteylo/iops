@@ -903,6 +903,21 @@ class TestRunnerIntegration:
         assert "streak" not in lines  # the run stopped at the first failure
         assert lines[-1].startswith("finish fail_fast")
 
+    def test_missing_results_outcome(self, hook_run_config):
+        config_path, events = hook_run_config
+        runner = IOPSRunner(load_config(config_path), _make_args())
+        with patch.object(runner, "_first_result_problems", return_value=["no counters"]):
+            runner.run()
+        assert runner.stop_reason == "missing_results"
+        assert _events(events)[-1].startswith("finish missing_results")
+
+    def test_when_accepts_missing_results(self, tmp_path, sample_config_dict):
+        sample_config_dict["hooks"] = [{"name": "x", "event": "finish",
+                                        "when": ["missing_results"], "command": "true"}]
+        config_file = tmp_path / "hooks.yaml"
+        config_file.write_text(yaml.dump(sample_config_dict))
+        assert load_config(config_file).hooks[0].when == ["missing_results"]
+
     def test_interrupted_outcome(self, hook_run_config):
         config_path, events = hook_run_config
         runner = IOPSRunner(load_config(config_path), _make_args())

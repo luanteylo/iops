@@ -9,6 +9,8 @@ predictable. Modes:
   default  region "TimeLoop" repeated --iters times, one thread, per rank
   hl       "TimeLoop" with a nested child "Solve" (parent_region_id = the
            parent's rid), written by two threads ("0" and "1")
+--drop EVENT (repeatable) leaves EVENT out of the files, like PAPI-HL does
+with an event it cannot add.
 """
 import argparse
 import json
@@ -22,9 +24,10 @@ def main():
     ap.add_argument("--iters", type=int, default=1)
     ap.add_argument("--value", type=int, default=1)
     ap.add_argument("--mode", choices=["default", "hl"], default="default")
+    ap.add_argument("--drop", action="append", default=[])
     a = ap.parse_args()
 
-    events = [e for e in os.environ["PAPI_EVENTS"].split(",") if e]
+    events = [e for e in os.environ["PAPI_EVENTS"].split(",") if e and e not in a.drop]
     out = Path(os.environ["PAPI_OUTPUT_DIRECTORY"]) / "papi_hl_output"
     out.mkdir(parents=True, exist_ok=True)
 

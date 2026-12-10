@@ -870,25 +870,25 @@ def _paranoid_level():
 
 
 def check_papi_compatibility(cfg: GenericBenchmarkConfig, logger) -> None:
-    """Warn about (or, for ``executor: local``, disable) a misconfigured PAPI probe."""
+    """Pre-flight check of the PAPI probe on the machine where IOPS runs.
+
+    For ``executor: local`` the tests run on this machine, so a failure (no
+    ``papi_avail``, an unknown event, a missing connector) means no counters
+    would be collected: raise ``ConfigValidationError`` to stop the run before
+    any test starts. On Slurm the check runs on the submission host, which may
+    lack PAPI, so failures are only warnings. Scripts that cannot source the
+    probe (non-bash) are rejected earlier, by ``validate_generic_config``.
+
+    Raises:
+        ConfigValidationError: a failure with ``executor: local``.
+    """
     probes = cfg.benchmark.probes
     if not papi_active(probes):
         return
     papi = probes.papi
     is_local = cfg.benchmark.executor == "local"
-    failures = []   # disable on local, warn on Slurm
+    failures = []   # abort on local, warn on Slurm
     warnings = []   # always only warnings
-
-    bad_scripts = [s.name for s in cfg.scripts if not _is_bash_compatible(s.script_template)]
-    if bad_scripts:
-        # Non-bash scripts cannot source the probe: disabled on every executor.
-        papi.enabled = False
-        if logger:
-            logger.warning(
-                f"PAPI probe disabled: non-bash shell detected in script(s): {bad_scripts}. "
-                f"The probe requires bash. {_PAPI_HINT}"
-            )
-        return
 
     if shutil.which("papi_avail") is None:
         if is_local:
@@ -929,20 +929,22 @@ def check_papi_compatibility(cfg: GenericBenchmarkConfig, logger) -> None:
                 "probably unavailable to unprivileged users."
             )
 
-    if failures:
-        if is_local:
-            papi.enabled = False
-            msg = f"PAPI probe disabled: {'; '.join(failures)}. {_PAPI_HINT}"
-        else:
-            msg = (
-                "PAPI probe pre-flight (probe stays enabled on Slurm): "
-                f"{'; '.join(failures)}. {_PAPI_HINT} Set probes.papi.enabled: false to silence this."
-            )
-        if logger:
-            logger.warning(msg)
     if logger:
         for w in warnings:
             logger.warning(f"PAPI probe: {w} {_PAPI_HINT}")
+
+    if failures:
+        if is_local:
+            raise ConfigValidationError(
+                f"PAPI probe: counters cannot be collected on this machine: "
+                f"{'; '.join(failures)}. {_PAPI_HINT} Fix the PAPI setup, or set "
+                "probes.papi.enabled: false to run without counters."
+            )
+        if logger:
+            logger.warning(
+                "PAPI probe pre-flight (probe stays enabled on Slurm): "
+                f"{'; '.join(failures)}. {_PAPI_HINT} Set probes.papi.enabled: false to silence this."
+            )
 
 
 # ----------------- Machine override functions ----------------- #
@@ -2719,6 +2721,18 @@ def validate_generic_config(cfg: GenericBenchmarkConfig) -> None:
         if not probes.io_sampling:
             raise ConfigValidationError(
                 "benchmark.probes.io_paths requires benchmark.probes.io_sampling: true"
+            )
+
+    # The PAPI probe is sourced into every script: a non-bash script would run
+    # without it, so the run would silently collect no counters.
+    if papi_active(probes):
+        non_bash = [s.name for s in cfg.scripts if not _is_bash_compatible(s.script_template)]
+        if non_bash:
+            raise ConfigValidationError(
+                f"benchmark.probes.papi requires bash, but script(s) {non_bash} use a "
+                "non-bash shebang. The probe is sourced into each script, so no counters "
+                "would be collected. Use a bash shebang (#!/bin/bash), or set "
+                "benchmark.probes.papi.enabled: false to run without counters."
             )
 
     # random_config validation (required when search_method is "random")

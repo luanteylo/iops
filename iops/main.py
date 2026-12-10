@@ -1236,8 +1236,12 @@ def main():
         # Check resource sampler compatibility (warns and disables if non-bash shell detected)
         check_resource_sampler_compatibility(cfg, logger)
 
-        # Check PAPI probe configuration (warns; disables only for the local executor)
-        check_papi_compatibility(cfg, logger)
+        # Check the PAPI probe (local executor: stop if counters cannot be collected)
+        try:
+            check_papi_compatibility(cfg, logger)
+        except ConfigValidationError as e:
+            logger.error(str(e))
+            return 1
 
         runner = IOPSRunner(cfg=cfg, args=args)
 
@@ -1247,6 +1251,8 @@ def main():
                 runner.run_dry()
             else:
                 runner.run()
+                if runner.stop_reason == "missing_results":
+                    return 1
         except KeyboardInterrupt:
             # run() handles metadata saving in its finally block
             return

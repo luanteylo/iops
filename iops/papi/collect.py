@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Optional
 
 from iops.config.models import papi_active
 from iops.papi.env import PAPI_DIRNAME
-from iops.papi.naming import INSTANT_SUFFIX
+from iops.papi.naming import INSTANT_SUFFIX, event_key, sanitize_name
 from iops.papi.reader import COUNTS_CSV, RANKS_REPORTED_METRIC, collect_papi, rank_value
 
 if TYPE_CHECKING:
@@ -67,6 +67,10 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
             # checked against the current configuration (see cache_entry_matches).
             "events": events,
             "event_names": short,
+            # What the configuration asked for but no rank reported; the runner
+            # stops the run when the first executed test has any of these.
+            "missing_events": _missing_events(events, collection),
+            "missing_regions": _missing_regions(cfg.regions, collection),
         }
     except Exception as e:
         logger.warning(f"  [PAPI] Failed to collect PAPI metrics from {papi_dir}: {e}")
@@ -77,6 +81,30 @@ def store_papi_metrics(test, probes: Optional["ProbesConfig"], logger) -> None:
         _write_counts_csv(csv_path, collection)
     except Exception as e:
         logger.warning(f"  [PAPI] Failed to write {csv_path}: {e}")
+
+
+def _missing_events(events, collection) -> list:
+    """Configured events that no rank reported in any region.
+
+    PAPI high-level drops an event it cannot add and runs on with the others,
+    so a missing event means it was never counted.
+    """
+    reported = {
+        event_key(ev)
+        for rd in collection.ranks for evs in rd.totals.values() for ev in evs
+    }
+    return [ev for ev in events if event_key(ev) not in reported]
+
+
+def _missing_regions(regions, collection) -> list:
+    """Regions of ``probes.papi.regions`` that no rank reported (sanitized match)."""
+    if not regions:
+        return []
+    reported = {
+        sanitize_name(r)
+        for rd in collection.ranks for r in list(rd.totals) + list(rd.counts)
+    }
+    return [r for r in regions if sanitize_name(r) not in reported]
 
 
 def _paired_names(events, cfg) -> list:

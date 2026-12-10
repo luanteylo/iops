@@ -12,6 +12,7 @@ from iops.results.status_rollup import StatusRollup, exec_key_for
 from iops.fileutils import atomic_write_json
 from iops.reporting.config_template import serialize_reporting_config, save_report_config_template
 from iops.papi.collect import cache_entry_matches
+from iops.papi.env import PAPI_DIRNAME
 from iops.config.models import papi_active
 
 from typing import Optional, List, Set, Dict, Any, Iterable
@@ -238,7 +239,10 @@ class IOPSRunner(HasLogger):
         # Run-level hooks (user commands fired on run events). --no-hooks
         # disables them; compare with True since tests pass Mock args.
         self.hooks: Optional[HookManager] = None
-        self.stop_reason: Optional[str] = None  # "fail_fast" when a failure stopped the run
+        # Why the run stopped early: "fail_fast" (a failure with --fail-fast) or
+        # "missing_results" (the first executed test lacked expected results).
+        self.stop_reason: Optional[str] = None
+        self._first_result_checked = False
         if cfg.hooks:
             if getattr(args, 'no_hooks', False) is True:
                 self.logger.info(f"Hooks: {len(cfg.hooks)} configured, disabled by --no-hooks")
@@ -2259,6 +2263,32 @@ class IOPSRunner(HasLogger):
             self.completed_tests.append(test)
             return True  # signal stop
 
+        # Stop if the first executed test lacks results the configuration asked for
+        problems = self._first_result_problems(test, used_cache)
+        if problems:
+            self.stop_reason = "missing_results"
+            self.logger.error("=" * 70)
+            self.logger.error(
+                f"The first test that ran ({test.execution_id}, rep {test.repetition}) "
+                "did not produce the results the configuration asked for:"
+            )
+            for problem in problems:
+                self.logger.error(f"  - {problem}")
+            self.logger.error(
+                "Stopping the run so it does not go on without them. "
+                f"Test folder: {test.execution_dir}"
+            )
+            self.logger.error("=" * 70)
+            with self._writer_lock:
+                save_test_execution(test)
+            self._track_system_info(test)
+            self.planner.record_completed_test(test)
+            self.completed_tests.append(test)
+            # Jobs already submitted would only produce more of the same: cancel
+            # them now, so the run does not wait for them to finish.
+            self._cleanup_remaining_jobs()
+            return True  # signal stop
+
         # Save result
         with self._writer_lock:
             save_test_execution(test)
@@ -2272,6 +2302,69 @@ class IOPSRunner(HasLogger):
         self.completed_tests.append(test)
 
         return False  # continue
+
+    def _first_result_problems(self, test, used_cache: bool) -> List[str]:
+        """What the first executed, successful test is missing; empty if nothing.
+
+        Checked once per run, on the first test that ran (not a cache hit) and
+        succeeded: a failed test says nothing about these results. Covers what
+        only shows up at runtime (on Slurm, on the compute nodes): PAPI counters
+        and the Bayesian objective metric. Without this a run would go on to
+        the end without them.
+        """
+        if self._first_result_checked or used_cache:
+            return []
+        if test.metadata.get("__executor_status") != self.executor.STATUS_SUCCEEDED:
+            return []
+        self._first_result_checked = True
+
+        problems = []
+        disable_hint = "set benchmark.probes.papi.enabled: false to run without counters"
+        if papi_active(self.cfg.benchmark.probes):
+            papi_meta = test.metadata.get("__papi")
+            out_dir = Path(test.execution_dir) / PAPI_DIRNAME / "papi_hl_output"
+            if not isinstance(papi_meta, dict):
+                problems.append(
+                    f"PAPI: no counters collected from {out_dir} (see the [PAPI] warning "
+                    "above). Check that PAPI is available on the nodes and that the "
+                    "application uses the PAPI high-level API or the Kokkos Tools "
+                    f"connector (KOKKOS_TOOLS_LIBS), or {disable_hint}."
+                )
+            elif not papi_meta.get("ranks_reported"):
+                problems.append(
+                    f"PAPI: no rank file in {out_dir} could be read "
+                    f"(skipped: {papi_meta.get('skipped_files')}). Check the PAPI version "
+                    f"and the warnings above, or {disable_hint}."
+                )
+            else:
+                if papi_meta.get("missing_events"):
+                    problems.append(
+                        f"PAPI: event(s) {papi_meta['missing_events']} were not counted. "
+                        "PAPI drops an event it cannot add: check the PAPI-HL messages "
+                        "in the test's output and papi_avail on a compute node, or "
+                        "remove the event."
+                    )
+                if papi_meta.get("missing_regions"):
+                    problems.append(
+                        f"PAPI: region(s) {papi_meta['missing_regions']} from "
+                        "probes.papi.regions were not reported by any rank. Check the "
+                        "region names (see the warning above for the regions seen)."
+                    )
+
+        bench = self.cfg.benchmark
+        if bench.search_method == "bayesian" and bench.bayesian_config is not None:
+            objective = bench.bayesian_config.objective_metric
+            metrics = test.metadata.get("metrics") or {}
+            if metrics.get(objective) is None:
+                names = sorted(k for k, v in metrics.items() if v is not None)
+                shown = ", ".join(names[:15]) + (
+                    f", ... ({len(names)} in total)" if len(names) > 15 else "")
+                problems.append(
+                    f"bayesian_config.objective_metric '{objective}' is not in the "
+                    f"test's results (metrics: {shown or 'none'}). The optimizer "
+                    "would learn nothing: fix the metric name."
+                )
+        return problems
 
     def _start_hooks(self) -> None:
         """
@@ -2289,8 +2382,8 @@ class IOPSRunner(HasLogger):
             return "crashed"
         if self.interrupted:
             return "interrupted"
-        if self.stop_reason == "fail_fast":
-            return "fail_fast"
+        if self.stop_reason in ("fail_fast", "missing_results"):
+            return self.stop_reason
         if self.budget_exceeded:
             return "budget_exceeded"
         return "completed"
@@ -2607,6 +2700,11 @@ class IOPSRunner(HasLogger):
 
             if self.budget_exceeded:
                 self.logger.info(f"Benchmark stopped: {test_count} tests completed (budget limit reached)")
+            elif self.stop_reason == "missing_results":
+                self.logger.info(
+                    f"Benchmark stopped: {test_count} tests started "
+                    "(the first test that ran lacked expected results, see above)"
+                )
             elif self.cache_only and self.skipped_cache_only > 0:
                 self.logger.info(f"Benchmark completed (cache-only mode): {test_count} tests processed")
                 self.logger.info(f"  From cache: {self.cache_hits}")

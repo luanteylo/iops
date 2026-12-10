@@ -159,7 +159,7 @@ scripts:
       srun --export=NONE env {{ papi.env }} ./app
 ```
 
-`{{ papi.env }}` is defined whenever the `papi:` block is present. When the probe is disabled (`enabled: false`, or turned off by the [pre-flight check](#pre-flight-checks)), it expands to an empty string, so `{{ papi.env }} ./app` still runs, without the PAPI variables. Because it would be shadowed, **a variable named `papi` is rejected** at configuration load whenever the `papi:` block is present, enabled or not. Rename the variable or remove the block.
+`{{ papi.env }}` is defined whenever the `papi:` block is present. When the probe is disabled (`enabled: false`), it expands to an empty string, so `{{ papi.env }} ./app` still runs, without the PAPI variables. Because it would be shadowed, **a variable named `papi` is rejected** at configuration load whenever the `papi:` block is present, enabled or not. Rename the variable or remove the block.
 
 ---
 
@@ -329,18 +329,32 @@ These PAPI tools show what a node supports:
 
 ## Pre-flight Checks
 
-When the configuration is loaded, IOPS checks the probe. The checks run where IOPS runs.
+IOPS never turns the probe off on its own. When it can tell before the run that counters would not be collected, the run does not start. To run without counters, set `probes.papi.enabled: false` yourself.
+
+A script that is not bash-compatible (a `#!/bin/sh` shebang, for example) is a configuration error on every executor, reported by `iops check` and `iops run`: the probe is sourced into each script, so such a script would run without it.
+
+The other checks run before the first test, where IOPS runs.
 
 | Check | Result |
 |-------|--------|
-| A script is not bash-compatible | Probe disabled, on every executor (the probe must be sourced by bash) |
 | `papi_avail` not found in `PATH` | Local: failure. Slurm: informational message only (compute nodes may provide it) |
 | An event is unknown to both `papi_avail -e` and `papi_native_avail -e` | Failure. Templated events (containing `{{` or `{%`) are skipped, they can only be checked after rendering. Only the part before `=` is checked, so `PAPI_TOT_INS=instant` checks `PAPI_TOT_INS` |
 | `env.KOKKOS_TOOLS_LIBS` is a literal path that does not exist | Failure |
 | `KOKKOS_TOOLS_LIBS` already set in the environment | Warning only |
 | `/proc/sys/kernel/perf_event_paranoid` is greater than 2 (local only) | Warning only: hardware counters are probably unavailable to unprivileged users |
 
-A **failure** disables the probe for `executor: local` (the message starts with "PAPI probe disabled"). The run goes on without counters, and `{{ papi.env }}` expands to an empty string. On **Slurm** the check runs on the submission host, which may have no PAPI module loaded and no GPU, so failures are only warnings and the probe stays enabled so the compute nodes still collect. If you do not want the probe on Slurm, set `probes.papi.enabled: false`, which also silences these warnings.
+With `executor: local` the tests run on the same machine as the check, so a **failure** means no counters would be collected: IOPS stops before any test starts, lists every failure in one error, and exits with status 1. This avoids a campaign that runs to the end without counters. Fix the PAPI setup, or set `probes.papi.enabled: false` to run without counters. On **Slurm** the check runs on the submission host, which may have no PAPI module loaded and no GPU, so failures are only warnings and the probe stays enabled so the compute nodes still collect. If you do not want the probe on Slurm, set `probes.papi.enabled: false`, which also silences these warnings.
+
+### First-test check
+
+Some problems only show up when the application runs: PAPI missing on the compute nodes, an event PAPI cannot add (PAPI-HL drops it and counts the others), a region name that does not match. So IOPS also checks the **first test that runs and succeeds**, on every executor. The run stops when that test has:
+
+- no rank files in `__iops_papi/papi_hl_output`, or none that can be read;
+- an event from `events` that no rank reported;
+- a region from `regions` that no rank reported;
+- with `search_method: bayesian`, no value for `objective_metric`.
+
+The error lists every problem and the test folder. The test is saved, the remaining tests are not run, jobs already submitted to Slurm are cancelled, and `iops run` exits with status 1 (hook outcome `missing_results`). Cache hits and failed tests do not count: the check waits for a test that actually ran and succeeded. Fix the setup, or set `probes.papi.enabled: false` to run without counters.
 
 ---
 
@@ -386,8 +400,14 @@ The unit tests do not need PAPI installed.
 
 ## Troubleshooting
 
-**"PAPI probe disabled: papi_avail not found in PATH"**
-PAPI is not installed, or its module is not loaded in the environment where IOPS runs. Load the module or add PAPI's `bin` to `PATH`. On Slurm this is only informational; make sure the module is loaded in your script on the compute nodes.
+**"PAPI probe: counters cannot be collected on this machine: papi_avail not found in PATH"**
+PAPI is not installed, or its module is not loaded in the environment where IOPS runs. With `executor: local` the run stops. Load the module or add PAPI's `bin` to `PATH`. On Slurm this is only informational; make sure the module is loaded in your script on the compute nodes.
+
+**"benchmark.probes.papi requires bash, but script(s) [...] use a non-bash shebang"**
+The probe is a bash script sourced at the top of each of your scripts. Change the shebang to `#!/bin/bash`, or set `probes.papi.enabled: false`.
+
+**"The first test that ran (...) did not produce the results the configuration asked for"**
+The [first-test check](#first-test-check) stopped the run. Each listed problem says what is missing. For "no rank files", look at the test's `stderr` for PAPI-HL messages and check that PAPI is loaded in the job script. For an event that "was not counted", run `papi_avail -e EVENT` on a compute node.
 
 **"event(s) unknown to papi_avail and papi_native_avail"**
 The event name is misspelled or its component is not active. Run `papi_component_avail` and check that the component is not listed as disabled, then look for the event with `papi_avail` and `papi_native_avail`. Test it with `papi_command_line EVENT`. An inactive component usually needs a library path, see [GPU Components](#gpu-components) (for example `PAPI_NVML_MAIN` for `nvml`).

@@ -136,6 +136,10 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. 
 - `test_papi_absent_is_none`
 - `test_papi_minimal_defaults`
 - `test_papi_enabled_false_keeps_section`
+- `test_papi_non_bash_script_rejected[local]`
+- `test_papi_non_bash_script_rejected[slurm]`
+- `test_papi_non_bash_script_ok_when_disabled`
+- `test_papi_non_bash_script_reported_by_check`
 - `test_papi_null_is_absent`
 - `test_papi_unknown_key_rejected`
 - `test_papi_events_required`
@@ -224,6 +228,8 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. 
 **`TestPapiCollection`**
 
 - `test_metrics_merged_on_success`
+- `test_nothing_missing_when_all_reported`
+- `test_missing_events_and_regions_recorded`
 - `test_cache_entry_matches`
 - `test_no_output_warns_and_adds_nothing`
 - `test_failed_test_not_collected`
@@ -240,7 +246,18 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. 
 - `test_create_folders_upfront_collects_metrics`
 - `test_create_folders_upfront_dry_run`
 - `test_disabled_probe_papi_env_renders_empty`
-- `test_local_preflight_disable_keeps_papi_env`
+- `test_local_preflight_without_papi_stops_before_any_test`
+- `test_cli_run_without_papi_exits_nonzero`
+- `test_no_papi_output_stops_after_first_test`
+- `test_dropped_event_stops_after_first_test`
+- `test_missing_region_stops_after_first_test`
+- `test_missing_bayesian_objective_stops_after_first_test`
+- `test_complete_results_do_not_stop`
+- `test_failed_first_test_is_not_checked`
+- `test_cached_first_test_is_not_checked`
+- `test_parallel_run_stops`
+- `test_stop_cancels_submitted_jobs`
+- `test_cli_run_missing_counters_exits_nonzero`
 - `test_cache_rerun_with_other_events_reexecutes`
 - `test_cache_rerun_with_same_events_is_hit`
 - `test_cache_without_papi_then_probe_enabled_reexecutes`
@@ -258,16 +275,16 @@ PAPI hardware-counter probe (`benchmark.probes.papi`): 188 tests in 18 classes. 
 **`TestPapiPreflight`**
 
 - `test_all_good_keeps_enabled_no_warning`
-- `test_missing_papi_avail_disables_local`
-- `test_unknown_event_disables_local_single_warning`
+- `test_missing_papi_avail_stops_local`
+- `test_unknown_event_stops_local`
 - `test_native_event_is_accepted`
 - `test_instant_suffix_stripped_for_check`
 - `test_templated_event_skipped`
-- `test_missing_connector_disables_local`
+- `test_missing_connector_stops_local`
+- `test_local_failures_listed_in_one_error_after_warnings`
 - `test_existing_connector_ok`
 - `test_kokkos_tools_libs_in_environ_warns`
 - `test_paranoid_3_warns`
-- `test_non_bash_disables`
 - `test_slurm_preflight_never_disables`
 - `test_slurm_unknown_events_warn_keep_enabled`
 - `test_slurm_skips_paranoid`

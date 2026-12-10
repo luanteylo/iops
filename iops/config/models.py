@@ -440,7 +440,7 @@ class HookConfig:
 
 
 HOOK_EVENTS = ("start", "progress", "failures", "consecutive_failures", "finish")
-HOOK_OUTCOMES = ("completed", "interrupted", "budget_exceeded", "fail_fast", "crashed")
+HOOK_OUTCOMES = ("completed", "interrupted", "budget_exceeded", "fail_fast", "missing_results", "crashed")
 
 
 @dataclass

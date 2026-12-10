@@ -118,6 +118,7 @@ Fires once when the run ends, with `run.outcome` set to one of:
 | `interrupted` | The run was stopped with Ctrl+C |
 | `budget_exceeded` | The `max_core_hours` budget stopped the run |
 | `fail_fast` | `--fail-fast` stopped the run after a failure |
+| `missing_results` | The first test that ran lacked expected results (PAPI counters, the Bayesian objective metric) and the run stopped |
 | `crashed` | IOPS stopped on an unexpected exception |
 
 Use `when` to restrict the hook to some outcomes. Without it the hook fires on every outcome. The finish hooks run after the report is generated, so `report_path` points to it when one was produced.

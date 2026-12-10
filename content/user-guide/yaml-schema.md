@@ -890,7 +890,7 @@ Shell command rendered with Jinja2 (strict mode) against the run context: `event
 
 #### `when` (optional, `finish` only)
 
-Outcomes that fire the hook: `completed`, `interrupted`, `budget_exceeded`, `fail_fast`, `crashed`. Default: all.
+Outcomes that fire the hook: `completed`, `interrupted`, `budget_exceeded`, `fail_fast`, `missing_results`, `crashed`. Default: all.
 
 #### `min_tests` (optional, default: 10)
 
